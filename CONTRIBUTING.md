@@ -22,7 +22,7 @@ One command runs everything CI runs, in order, and stops at the first failure:
 vp run ci
 ```
 
-CI runs exactly that, on Node's LTS and current release lines. The steps it is made of, for running one at a time:
+CI runs exactly that on Node's LTS line, and `vp run ci:node` (build and tests) on the current line. The steps it is made of, for running one at a time:
 
 ```sh
 vp run -r build   # cargo build -> src/wasm.generated.ts -> dist/

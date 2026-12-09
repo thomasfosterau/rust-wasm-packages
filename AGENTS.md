@@ -39,7 +39,7 @@ Mirror `packages/argon2`: a `Cargo.toml` (with `publish = false` — the crate g
 
 ## CI
 
-`.github/workflows/ci.yml` is the only CI workflow and runs one command, `vp run ci`, on Node's LTS and current release lines. A new gate belongs in the `ci` task in the root `vite.config.ts` (or in a package task it runs), not in a workflow step, so that local and CI stay the same thing. Each line is its own check — `ci (node lts)` and `ci (node latest)` — and those are the names a ruleset requires; there is no aggregate job.
+`.github/workflows/ci.yml` is the only CI workflow. It runs `vp run ci` on Node's LTS line, and `vp run ci:node` (build and tests, which are what depend on Node) on the current line, so format, lint and type checks run once. A new gate belongs in the `ci` task in the root `vite.config.ts` (or in a package task it runs), not in a workflow step, so that local and CI stay the same thing. Each line is its own check — `ci (node lts)` and `ci (node latest)` — and those are the names a ruleset requires; there is no aggregate job.
 
 ## Releasing
 
@@ -50,6 +50,10 @@ The published `dist/` embeds the compiled wasm, so a release built without a Rus
 ## History
 
 `packages/argon2` was extracted from `thomasfosterau/website` with `git subtree split`, so its pre-extraction history is intact.
+
+## Tests
+
+Follow the shared [testing policy](https://github.com/thomasfosterau/create/blob/trunk/docs/testing.md): lints and type checks first; unit tests only for what they can't check, and never trivial; integration tests with mocked collaborators before end-to-end tests. Say in the PR which level a new test belongs to.
 
 ## Pull requests
 
