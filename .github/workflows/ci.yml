@@ -7,6 +7,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
   push:
     branches:
       - trunk
@@ -63,4 +64,5 @@ jobs:
         run: vp install --frozen-lockfile
 
       - name: Run the ci task
-        run: vp run ci
+        # Format, lint and type checks don't depend on Node: the latest leg runs only ci:node.
+        run: vp run ${{ matrix.node == 'lts' && 'ci' || 'ci:node' }}
