@@ -2,9 +2,10 @@
 
 Good, useful Rust crates made available to JavaScript via WebAssembly — built for edge runtimes (Cloudflare Workers, Deno, browsers) where native bindings can't go and other WebAssembly builds won't load ([benchmarks](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/docs/benchmarks.md)).
 
-| Package                                                                                                     | Description                                                                   |
-| ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| [`@thomasfosterau/argon2`](https://github.com/thomasfosterau/rust-wasm-packages/tree/trunk/packages/argon2) | argon2id password hashing — synchronous, dependency-free, workerd-compatible. |
+| Package                                                                                                     | Description                                                                                |
+| ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| [`@thomasfosterau/argon2`](https://github.com/thomasfosterau/rust-wasm-packages/tree/trunk/packages/argon2) | argon2id password hashing — synchronous, dependency-free, workerd-compatible.              |
+| [`@thomasfosterau/scrypt`](https://github.com/thomasfosterau/rust-wasm-packages/tree/trunk/packages/scrypt) | scrypt key derivation and password hashing — `node:crypto`-compatible, workerd-compatible. |
 
 Each package embeds its compiled wasm, so consumers need no Rust toolchain and no bundler-specific asset handling.
 

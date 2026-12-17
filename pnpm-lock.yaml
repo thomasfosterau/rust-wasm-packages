@@ -99,6 +99,15 @@ importers:
         specifier: 'catalog:'
         version: 4.11.0
 
+  packages/scrypt:
+    devDependencies:
+      binaryen:
+        specifier: 'catalog:'
+        version: 132.0.0
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.11.0
+
 packages:
 
   '@babel/code-frame@7.29.7':
