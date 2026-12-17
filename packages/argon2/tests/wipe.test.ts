@@ -40,10 +40,11 @@ let memory: WebAssembly.Memory | undefined;
 function captureFreshInstance(): WebAssembly.Memory {
   vi.spyOn(WebAssembly, "Instance").mockImplementation(function capture(module, imports) {
     const instance = new Instance(module, imports);
-    memory = instance.exports["memory"] as WebAssembly.Memory;
+    const exported = instance.exports["memory"];
+    if (exported instanceof WebAssembly.Memory) memory = exported;
     return instance;
   });
-  expect(() => hash("trap", UNALLOCATABLE)).toThrow();
+  expect(() => hash("trap", UNALLOCATABLE)).toThrow("the computation failed");
   expect(memory).toBeDefined();
   return memory!;
 }
@@ -74,10 +75,21 @@ describe("password residue in linear memory", () => {
 
   it("is gone after a call that traps", () => {
     const live = captureFreshInstance();
-    expect(() => hash(MARKER, UNALLOCATABLE)).toThrow();
+    expect(() => hash(MARKER, UNALLOCATABLE)).toThrow("the computation failed");
     expect(contains(new Uint8Array(live.buffer), NEEDLE)).toBe(false);
   });
 });
+
+function le32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, value, true);
+  return bytes;
+}
+
+/** Bytes 16 to 28 of a 64-byte Blake2b output, clear of allocator bookkeeping. */
+function clearOfBookkeeping(digest: Uint8Array): Uint8Array {
+  return digest.subarray(16, 28);
+}
 
 /** argon2's H0 (RFC 9106, section 3.2) for an argon2id hash with no secret. */
 function initialHash(
@@ -86,11 +98,6 @@ function initialHash(
   memoryKiB: number,
   iterations: number,
 ): Uint8Array {
-  const le32 = (value: number) => {
-    const bytes = new Uint8Array(4);
-    new DataView(bytes.buffer).setUint32(0, value, true);
-    return bytes;
-  };
   return new Uint8Array(
     createHash("blake2b512")
       .update(le32(1))
@@ -112,13 +119,11 @@ function initialHash(
 describe("password-equivalent residue", () => {
   const salt = new Uint8Array(16).fill(7);
   const h0 = initialHash(MARKER_BYTES, salt, CHEAP.memoryKiB, CHEAP.iterations);
-  /** Bytes 16 to 28 of a 64-byte Blake2b output, clear of allocator bookkeeping. */
-  const needle = (digest: Uint8Array) => digest.subarray(16, 28);
 
   it("leaves no copy of H0, from which the digest can be recomputed", () => {
     const live = captureFreshInstance();
     hash(MARKER, { ...CHEAP, salt });
-    expect(contains(new Uint8Array(live.buffer), needle(h0))).toBe(false);
+    expect(contains(new Uint8Array(live.buffer), clearOfBookkeeping(h0))).toBe(false);
   });
 
   it("leaves none of argon2's working memory, which is password-equivalent too", () => {
@@ -132,6 +137,6 @@ describe("password-equivalent residue", () => {
     );
     const live = captureFreshInstance();
     hash(MARKER, { ...CHEAP, salt });
-    expect(contains(new Uint8Array(live.buffer), needle(secondBlock))).toBe(false);
+    expect(contains(new Uint8Array(live.buffer), clearOfBookkeeping(secondBlock))).toBe(false);
   });
 });

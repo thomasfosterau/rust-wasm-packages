@@ -6,15 +6,30 @@ settings:
 
 catalogs:
   default:
+    '@changesets/cli':
+      specifier: ^3.0.3
+      version: 3.0.3
+    '@types/node':
+      specifier: ^26.6.11
+      version: 26.6.11
+    '@vitest/coverage-istanbul':
+      specifier: 5.1.1
+      version: 5.1.1
     binaryen:
       specifier: 132.0.0
       version: 132.0.0
+    typescript:
+      specifier: ^7.0.2
+      version: 7.0.2
     vite:
       specifier: npm:@voidzero-dev/vite-plus-core@8.3.8001
       version: 8.3.8001
     vite-plus:
       specifier: 1.8.0
       version: 1.8.0
+    workerd:
+      specifier: ^1.20261125.1
+      version: 1.20261125.1
 
 overrides:
   vite@*: npm:@voidzero-dev/vite-plus-core@8.3.8001
@@ -24,16 +39,16 @@ importers:
   .:
     devDependencies:
       '@changesets/cli':
-        specifier: ^3.0.3
+        specifier: 'catalog:'
         version: 3.0.3
       '@types/node':
-        specifier: ^26.6.11
+        specifier: 'catalog:'
         version: 26.6.11
       '@vitest/coverage-istanbul':
-        specifier: 5.1.1
+        specifier: 'catalog:'
         version: 5.1.1(vitest@5.1.1)
       typescript:
-        specifier: ^7.0.2
+        specifier: 'catalog:'
         version: 7.0.2
       vite:
         specifier: 'catalog:'
@@ -42,7 +57,7 @@ importers:
         specifier: 'catalog:'
         version: 1.8.0(@types/node@26.6.11)(@vitest/coverage-istanbul@5.1.1)(@vitest/ui@5.1.1)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1)
       workerd:
-        specifier: ^1.20261125.1
+        specifier: 'catalog:'
         version: 1.20261125.1
 
   packages/argon2:

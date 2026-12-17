@@ -236,7 +236,30 @@ export const wasmModule: WebAssembly.Module = new WebAssembly.Module(decodeBase6
 // caller), so instantiation needs no import object and behaves identically
 // under Vitest's module runner and a deployed Worker.
 function instantiate(): Argon2Exports {
-  return new WebAssembly.Instance(wasmModule, {}).exports as unknown as Argon2Exports;
+  const { exports } = new WebAssembly.Instance(wasmModule, {});
+  if (!isArgon2Exports(exports)) {
+    throw new Argon2Error("internal", "the module does not export the expected ABI");
+  }
+  return exports;
+}
+
+const FUNCTION_EXPORTS = [
+  "alloc",
+  "dealloc",
+  "last_ptr",
+  "hash",
+  "verify",
+  "hash_with",
+  "verify_with",
+] as const;
+
+function isArgon2Exports(
+  exports: WebAssembly.Exports,
+): exports is WebAssembly.Exports & Argon2Exports {
+  return (
+    exports["memory"] instanceof WebAssembly.Memory &&
+    FUNCTION_EXPORTS.every((name) => typeof exports[name] === "function")
+  );
 }
 
 /**
@@ -292,7 +315,9 @@ function call<Result>(
     wasm.dealloc(secondPointer, second.length);
     return result;
   } catch (cause) {
-    throw new Argon2Error("internal", "the computation failed", { cause: retire(wasm, cause) });
+    // Only a trap can leave the instance half-way through touching its heap.
+    const reported = cause instanceof WebAssembly.RuntimeError ? retire(wasm, cause) : cause;
+    throw new Argon2Error("internal", "the computation failed", { cause: reported });
   }
 }
 
@@ -431,7 +456,7 @@ export function hash(password: string | Uint8Array, options: HashOptions = {}): 
   const [bytes, owned] = passwordBytes(password, maxPasswordBytes(options.maxPasswordBytes));
 
   try {
-    return call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
+    const result = call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
       const length = wasm.hash_with(
         passwordPtr,
         bytes.length,
@@ -443,9 +468,15 @@ export function hash(password: string | Uint8Array, options: HashOptions = {}): 
         parallelism,
         hashLength,
       );
-      if (length < 0) throw new Error(`hash_with returned ${length}`);
-      return readResult(wasm, length);
+      return length < 0 ? length : readResult(wasm, length);
     });
+    if (typeof result === "string") return result;
+    // The arguments were checked above, so the module refusing them means
+    // this wrapper and the module disagree about what is valid.
+    throw new Argon2Error(
+      result === -3 ? "internal" : "invalid-parameters",
+      `the module refused to hash (hash_with returned ${result})`,
+    );
   } finally {
     if (owned) bytes.fill(0);
   }
@@ -563,7 +594,7 @@ export async function hashPassword(password: string): Promise<string> {
   const [bytes] = passwordBytes(password, DEFAULT_MAX_PASSWORD_BYTES);
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
   try {
-    return call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
+    const result = call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
       const length = wasm.hash(
         passwordPtr,
         bytes.length,
@@ -573,9 +604,10 @@ export async function hashPassword(password: string): Promise<string> {
         ITERATIONS,
         PARALLELISM,
       );
-      if (length < 0) throw new Error("argon2: hashing failed");
-      return readResult(wasm, length);
+      return length < 0 ? length : readResult(wasm, length);
     });
+    if (typeof result === "string") return result;
+    throw new Argon2Error("internal", `the module refused to hash (hash returned ${result})`);
   } finally {
     bytes.fill(0);
   }
@@ -601,7 +633,7 @@ export async function verifyPassword(
 ): Promise<boolean> {
   const limits = verifyLimits(options);
   try {
-    return verifyWithin(password, String(stored), limits);
+    return verifyWithin(password, stored, limits);
   } catch (error) {
     if (error instanceof Argon2Error && error.code !== "internal") return false;
     throw error;

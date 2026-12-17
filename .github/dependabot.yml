@@ -38,8 +38,13 @@ updates:
       - dependency-name: "vite"
       - dependency-name: "vitest"
       - dependency-name: "@vitest/*"
-    # Every dependency here is development-only, so this takes them all.
+    # Every dependency here is development-only. vite-plus comes first, in a
+    # PR of its own, because its by-hand moves (above) belong on that PR; the
+    # toolchain group takes everything else.
     groups:
+      vite-plus:
+        patterns:
+          - "vite-plus"
       toolchain:
         dependency-type: "development"
         patterns:
