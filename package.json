@@ -21,13 +21,13 @@
     "release": "vp run -r build && changeset publish"
   },
   "devDependencies": {
-    "@changesets/cli": "^3.0.3",
-    "@types/node": "^26.6.11",
-    "@vitest/coverage-istanbul": "5.1.1",
-    "typescript": "^7.0.2",
+    "@changesets/cli": "catalog:",
+    "@types/node": "catalog:",
+    "@vitest/coverage-istanbul": "catalog:",
+    "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",
-    "workerd": "^1.20261125.1"
+    "workerd": "catalog:"
   },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

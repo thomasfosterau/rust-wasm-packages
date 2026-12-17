@@ -35,6 +35,35 @@ function codeOf(run: () => unknown): Argon2ErrorCode | undefined {
   return undefined;
 }
 
+/** The `Argon2Error` that `run` throws; anything else, or no throw, fails the test. */
+function argon2ErrorOf(run: () => unknown): Argon2Error {
+  try {
+    run();
+  } catch (error) {
+    if (error instanceof Argon2Error) return error;
+    throw error;
+  }
+  throw new Error("expected an Argon2Error, but nothing was thrown");
+}
+
+/**
+ * Retire the module's live instance with a trap, and return the memory of the
+ * instance that replaces it.
+ */
+function freshInstanceMemory(): WebAssembly.Memory {
+  const Instance = WebAssembly.Instance;
+  let memory: WebAssembly.Memory | undefined;
+  vi.spyOn(WebAssembly, "Instance").mockImplementation(function capture(module, imports) {
+    const instance = new Instance(module, imports);
+    const exported = instance.exports["memory"];
+    if (exported instanceof WebAssembly.Memory) memory = exported;
+    return instance;
+  });
+  expect(codeOf(() => hash(PASSWORD, { memoryKiB: 4_194_303, iterations: 1 }))).toBe("internal");
+  if (memory === undefined) throw new Error("no replacement instance was created");
+  return memory;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -190,9 +219,13 @@ describe("verify", () => {
       ["gigabytes of memory", stored.replace("m=64", "m=4194303")],
       ["billions of iterations", stored.replace("t=1", "t=4294967295")],
     ])("refuses %s without doing the work", (_label, hostile) => {
-      const started = performance.now();
+      // A fresh instance, warmed by one cheap verify: a refusal that did the
+      // work would have to grow its memory, or run past the test timeout.
+      const memory = freshInstanceMemory();
+      expect(verify(PASSWORD, stored)).toBe(true);
+      const before = memory.buffer.byteLength;
       expect(codeOf(() => verify(PASSWORD, hostile))).toBe("unsupported-hash");
-      expect(performance.now() - started).toBeLessThan(1_000);
+      expect(memory.buffer.byteLength).toBe(before);
     });
 
     it("accepts costs exactly at a limit and refuses one above it", () => {
@@ -232,21 +265,88 @@ describe("verify", () => {
   });
 });
 
+const UNALLOCATABLE = { memoryKiB: 4_194_303, iterations: 1 } as const;
+
+/**
+ * Replace the module's instance, through a trap, with one whose exports are
+ * the real ones with `overrides` in front. The overrides answer only while
+ * `run` runs; afterwards they hand every call to the real export.
+ */
+function withOverriddenExports(
+  overrides: Record<string, (...args: number[]) => number>,
+  run: () => void,
+): void {
+  const Instance = WebAssembly.Instance;
+  let active = true;
+  vi.spyOn(WebAssembly, "Instance").mockImplementation(function override(module, imports) {
+    const real = new Instance(module, imports).exports;
+    const exports: WebAssembly.Exports = { ...real };
+    for (const [name, stub] of Object.entries(overrides)) {
+      const original = real[name];
+      if (typeof original !== "function") throw new Error(`no export named ${name}`);
+      exports[name] = (...args: number[]) =>
+        active ? stub(...args) : Reflect.apply(original, undefined, args);
+    }
+    return { exports };
+  });
+  expect(codeOf(() => hash(PASSWORD, UNALLOCATABLE))).toBe("internal");
+  try {
+    run();
+  } finally {
+    active = false;
+  }
+}
+
+describe("a module that disagrees with the wrapper", () => {
+  it.each([
+    ["an invalid argument", -1, "invalid-parameters"],
+    ["a failed allocation", -3, "internal"],
+  ])("maps hash_with refusing %s to a typed error", (_label, code, expected) => {
+    withOverriddenExports({ hash_with: () => code }, () => {
+      expect(codeOf(() => hash(PASSWORD, CHEAP))).toBe(expected);
+    });
+  });
+
+  it("fails hashPassword with internal when hash refuses", async () => {
+    let attempt: Promise<string> | undefined;
+    withOverriddenExports({ hash: () => -1 }, () => {
+      attempt = hashPassword(PASSWORD);
+    });
+    await expect(attempt).rejects.toMatchObject({ code: "internal" });
+  });
+
+  it("fails with internal on a verify_with result it does not know", () => {
+    withOverriddenExports({ verify_with: () => 7 }, () => {
+      expect(codeOf(() => verify(PASSWORD, REFERENCE[0].hash))).toBe("internal");
+    });
+  });
+
+  it("refuses to run on an instance without the expected exports", () => {
+    vi.spyOn(WebAssembly, "Instance").mockImplementation(function empty() {
+      return { exports: {} };
+    });
+    const error = argon2ErrorOf(() => hash(PASSWORD, UNALLOCATABLE));
+    expect(error.cause).toBeInstanceOf(AggregateError);
+    const [trap, replacement] = error.cause instanceof AggregateError ? error.cause.errors : [];
+    expect(trap).toBeInstanceOf(WebAssembly.RuntimeError);
+    expect(replacement).toEqual(
+      new Argon2Error("internal", "the module does not export the expected ABI"),
+    );
+    vi.restoreAllMocks();
+    expect(verify(PASSWORD, hash(PASSWORD, CHEAP))).toBe(true);
+  });
+});
+
 describe("a failed allocation", () => {
   // Just under 4 GiB: more than a wasm32 memory can ever grow to once the
   // module's own pages are counted, so the allocation fails and the module
   // (built with `panic = "abort"`) traps.
-  const unallocatable = { memoryKiB: 4_194_303, iterations: 1 };
+  const unallocatable = UNALLOCATABLE;
 
   it("fails with internal, keeping the trap as the cause", () => {
-    try {
-      hash(PASSWORD, unallocatable);
-      expect.unreachable("the allocation should have failed");
-    } catch (error) {
-      expect(error).toBeInstanceOf(Argon2Error);
-      expect((error as Argon2Error).code).toBe("internal");
-      expect((error as Argon2Error).cause).toBeInstanceOf(WebAssembly.RuntimeError);
-    }
+    const error = argon2ErrorOf(() => hash(PASSWORD, unallocatable));
+    expect(error.code).toBe("internal");
+    expect(error.cause).toBeInstanceOf(WebAssembly.RuntimeError);
   });
 
   it("leaves every later call working, on a fresh instance", async () => {
@@ -269,17 +369,12 @@ describe("a failed allocation", () => {
     });
 
     // The trap, with its replacement failing: both are reported.
-    try {
-      hash(PASSWORD, unallocatable);
-      expect.unreachable("the allocation should have failed");
-    } catch (error) {
-      expect(error).toBeInstanceOf(Argon2Error);
-      expect((error as Argon2Error).code).toBe("internal");
-      const { cause } = error as Argon2Error;
-      expect(cause).toBeInstanceOf(AggregateError);
-      expect((cause as AggregateError).errors[0]).toBeInstanceOf(WebAssembly.RuntimeError);
-      expect((cause as AggregateError).errors[1]).toBe(unavailable);
-    }
+    const error = argon2ErrorOf(() => hash(PASSWORD, unallocatable));
+    expect(error.code).toBe("internal");
+    expect(error.cause).toBeInstanceOf(AggregateError);
+    expect(error.cause).toMatchObject({
+      errors: [expect.any(WebAssembly.RuntimeError), unavailable],
+    });
     expect(instantiated).toHaveBeenCalledTimes(1);
 
     // While no instance can be created, every call tries again, fails with
@@ -288,14 +383,9 @@ describe("a failed allocation", () => {
       () => hash(PASSWORD, { ...CHEAP, salt: FIXED_SALT }),
       () => verify(PASSWORD, REFERENCE[0].hash),
     ]) {
-      try {
-        attempt();
-        expect.unreachable("there is no instance to run on");
-      } catch (error) {
-        expect(error).toBeInstanceOf(Argon2Error);
-        expect((error as Argon2Error).code).toBe("internal");
-        expect((error as Argon2Error).cause).toBe(unavailable);
-      }
+      const failure = argon2ErrorOf(attempt);
+      expect(failure.code).toBe("internal");
+      expect(failure.cause).toBe(unavailable);
     }
     expect(instantiated).toHaveBeenCalledTimes(3);
 
@@ -370,14 +460,19 @@ describe("password length", () => {
     ["a string", overLimit],
     ["a multi-byte string", wideOverLimit],
     ["bytes", new Uint8Array(4097)],
-  ])("refuses %s over the limit", async (_label, password) => {
+  ])("refuses %s over the limit", (_label, password) => {
     const stored = hash(PASSWORD, { ...CHEAP, salt: FIXED_SALT });
     expect(codeOf(() => hash(password, CHEAP))).toBe("invalid-parameters");
     expect(codeOf(() => verify(password, stored))).toBe("invalid-parameters");
-    if (typeof password === "string") {
-      await expect(hashPassword(password)).rejects.toMatchObject({ code: "invalid-parameters" });
-      expect(await verifyPassword({ hash: stored, password })).toBe(false);
-    }
+  });
+
+  it.each([
+    ["a string", overLimit],
+    ["a multi-byte string", wideOverLimit],
+  ])("refuses %s over the limit in hashPassword and verifyPassword", async (_label, password) => {
+    const stored = hash(PASSWORD, { ...CHEAP, salt: FIXED_SALT });
+    await expect(hashPassword(password)).rejects.toMatchObject({ code: "invalid-parameters" });
+    expect(await verifyPassword({ hash: stored, password })).toBe(false);
   });
 
   it("refuses a huge string without encoding it", () => {
@@ -396,20 +491,18 @@ describe("password length", () => {
 describe("wasmModule", () => {
   it("is the compiled module, exporting the documented C ABI", () => {
     expect(wasmModule).toBeInstanceOf(WebAssembly.Module);
-    expect(
-      WebAssembly.Module.exports(wasmModule)
-        .map((entry) => entry.name)
-        .sort(),
-    ).toEqual([
-      "alloc",
-      "dealloc",
-      "hash",
-      "hash_with",
-      "last_ptr",
-      "memory",
-      "verify",
-      "verify_with",
-    ]);
+    expect(new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name))).toEqual(
+      new Set([
+        "alloc",
+        "dealloc",
+        "hash",
+        "hash_with",
+        "last_ptr",
+        "memory",
+        "verify",
+        "verify_with",
+      ]),
+    );
     expect(WebAssembly.Module.imports(wasmModule)).toEqual([]);
   });
 

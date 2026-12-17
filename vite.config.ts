@@ -19,7 +19,7 @@ export default defineConfig({
       // CI run. It stops at the first failure.
       ci: {
         command:
-          "vp run -r build && vp check && vp run -r check:rust && vp run -r test:coverage && pnpm audit --audit-level high",
+          "vp run -r build && vp check --deny-warnings && vp run -r check:rust && vp run -r test:coverage && pnpm audit --audit-level high",
         cache: false,
       },
       // The `latest` CI leg: only what runs on Node, so the Node-independent
@@ -34,6 +34,22 @@ export default defineConfig({
   /** `vp check` (Oxlint + tsgolint) — type-aware across all packages. */
   lint: {
     ignorePatterns: ["**/dist/**", "**/target/**"],
+    plugins: ["typescript", "unicorn", "oxc", "import", "promise", "vitest", "jsdoc"],
+    categories: { correctness: "error", suspicious: "error", perf: "error" },
+    rules: {
+      "typescript/no-floating-promises": "error",
+      "typescript/no-misused-promises": "error",
+      "typescript/no-unsafe-type-assertion": "error",
+      "vitest/expect-expect": "error",
+    },
+    overrides: [
+      {
+        // The tests pass deliberately ill-typed arguments (`42 as unknown as
+        // string`) to check what the functions do with them at run time.
+        files: ["packages/*/tests/**"],
+        rules: { "typescript/no-unsafe-type-assertion": "off" },
+      },
+    ],
     options: {
       typeAware: true,
       typeCheck: true,

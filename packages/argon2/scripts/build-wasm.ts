@@ -4,18 +4,14 @@
  * Compiles `src/lib.rs` to `wasm32-unknown-unknown` and emits the bytes as a
  * base64 string literal in `src/wasm.generated.ts`.
  *
- * The base64 embed is deliberate, and it is the whole reason this package can
- * be consumed identically by every build path this repo has. The alternative —
- * importing the `.wasm` as an asset — needs a bundler-specific suffix
- * (`?url` / `?inline` for Vite, `?module` / `?init` for the Cloudflare rolldown
- * plugin), and this repo runs *both*: Vitest's Vite module runner for unit
- * tests and `alchemy`'s rolldown bundle for the deployed Worker. Depending on
- * asset resolution is what broke the previous `@node-rs/argon2` integration on
- * trunk twice (#1006 → #1007). A string constant is plain JS — it has no
- * resolution behaviour to get wrong.
+ * The base64 embed is deliberate: an asset import needs a bundler-specific
+ * suffix, so one source could not serve both Vitest's module runner and a
+ * deployed Worker bundle. A string constant has no resolution behaviour to get
+ * wrong. `docs/ARCHITECTURE.md` has the full reasoning.
  *
  * The generated file is NOT committed: it is gitignored and rebuilt from the
- * Rust source on every install, so the artifact can never drift from `lib.rs`.
+ * Rust source by the `build:wasm` task, so the artifact can never drift from
+ * `lib.rs`.
  *
  * @module scripts/build-wasm
  */
@@ -31,7 +27,9 @@ const artifact = join(pkgRoot, "target", target, "release", "thomasfosterau_argo
 const optimised = join(pkgRoot, "target", target, "release", "thomasfosterau_argon2.opt.wasm");
 const out = join(pkgRoot, "src", "wasm.generated.ts");
 
-execFileSync("cargo", ["build", "--release", "--target", target], {
+// `--locked`: the bytes published to npm are built from the dependency
+// versions reviewed in Cargo.lock, never a silent re-resolution.
+execFileSync("cargo", ["build", "--release", "--locked", "--target", target], {
   cwd: pkgRoot,
   stdio: "inherit",
 });

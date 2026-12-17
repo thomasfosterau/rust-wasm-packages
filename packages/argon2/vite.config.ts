@@ -25,11 +25,18 @@ export default defineConfig({
         dependsOn: ["build"],
         cache: false,
       },
+      // Hashing speed inside workerd at the default and server profiles. A
+      // benchmark, not a gate: nothing in `ci` runs it.
+      bench: {
+        command: "ARGON2_BENCH=1 vp test run tests/workerd.test.ts -t 'time per hash'",
+        dependsOn: ["build"],
+        cache: false,
+      },
       // Rust formatting and Clippy, warnings denied, against the wasm target.
       "check:rust": {
         command: [
           "cargo fmt --check",
-          "cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings",
+          "cargo clippy --locked --target wasm32-unknown-unknown --all-targets -- -D warnings",
         ],
         cache: false,
       },
@@ -72,11 +79,9 @@ export default defineConfig({
       include: ["src/**/*.ts"],
       // The generated base64 blob is data, not logic.
       exclude: ["**/*.d.ts", "src/wasm.generated.ts"],
-      // What is left uncovered is three defensive checks on the wasm module's
-      // return codes (a negative length from the two hash entry points, an
-      // unknown code from `verify_with`). The arguments are validated before
-      // the call, so no input reaches them through the public API.
-      thresholds: { statements: 97, branches: 90, functions: 100, lines: 99 },
+      // Every line is covered, the defensive ones through tests that swap the
+      // module's exports for ones that disagree with the wrapper.
+      thresholds: { statements: 100, branches: 95, functions: 100, lines: 100 },
     },
   },
 });

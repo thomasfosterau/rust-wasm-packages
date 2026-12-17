@@ -25,11 +25,20 @@ allowBuilds:
 # Written by `vp migrate`: `vite` is vite-plus's core under an npm alias, at
 # the version `vite-plus` depends on (Dependabot cannot bump an alias, so
 # re-run `vp migrate` with every vite-plus bump).
+# Every external version lives here; package.json files name only `catalog:`.
+catalogMode: strict
 catalog:
+  "@changesets/cli": ^3.0.3
+  "@types/node": ^26.6.11
+  # Must equal the vitest that vite-plus bundles, or Vitest refuses to start;
+  # moved by hand on vite-plus's Dependabot PR.
+  "@vitest/coverage-istanbul": 5.1.1
   # wasm-opt for the post-cargo pass in each package's build-wasm script.
   binaryen: 132.0.0
+  typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
+  workerd: ^1.20261125.1
 overrides:
   vite@*: "catalog:"
 # Hold new versions for 24 hours (minutes); Dependabot's cooldown matches it.

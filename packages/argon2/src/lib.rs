@@ -1,6 +1,6 @@
 //! argon2id password hashing for the Cloudflare Workers runtime.
 //!
-//! A thin wrapper over the RustCrypto `argon2` crate, compiled to
+//! A thin wrapper over the `RustCrypto` `argon2` crate, compiled to
 //! `wasm32-unknown-unknown`. Two properties of that target are the whole point
 //! of building this in-repo rather than consuming `@node-rs/argon2`:
 //!
@@ -28,9 +28,9 @@
 //! entirely; the JS side uses Web Crypto, which is a better entropy source on
 //! this runtime anyway.
 
+use argon2::PasswordHash;
 use argon2::password_hash::phc::{self, Salt};
 use argon2::password_hash::{self, PasswordHasher};
-use argon2::PasswordHash;
 use argon2::{Algorithm, Argon2, Params, Version};
 use core::slice;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -49,18 +49,23 @@ struct WipingAllocator;
 // only writes inside the block it is about to release.
 unsafe impl GlobalAlloc for WipingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        System.alloc(layout)
+        // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc`'s contract.
+        unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        System.alloc_zeroed(layout)
+        // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::alloc_zeroed`'s contract.
+        unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        core::ptr::write_bytes(ptr, 0, layout.size());
+        // SAFETY: `ptr` is a live block of `layout.size()` bytes from this
+        // allocator (`GlobalAlloc::dealloc`'s contract), not yet released.
+        unsafe { core::ptr::write_bytes(ptr, 0, layout.size()) };
         // Makes the zeros observable, so the writes before a free are kept.
         core::hint::black_box(ptr);
-        System.dealloc(ptr, layout);
+        // SAFETY: forwarded unchanged; the caller upholds `GlobalAlloc::dealloc`'s contract.
+        unsafe { System.dealloc(ptr, layout) };
     }
 }
 
@@ -79,6 +84,10 @@ const STACK_BLEACH_BYTES: usize = 64 * 1024;
 /// linear memory and are not cleared when they return. Called by each entry
 /// point after its work (see [`bleached`]), this frame lies over theirs.
 #[inline(never)]
+#[expect(
+    clippy::large_stack_arrays,
+    reason = "the point is to cover the stack argon2's frames used"
+)]
 fn bleach_stack() {
     let mut scratch = [0u8; STACK_BLEACH_BYTES];
     // SAFETY: writes exactly the bytes of `scratch`.
@@ -98,7 +107,7 @@ fn bleached(work: impl FnOnce() -> i32) -> i32 {
 /// # Safety
 /// The caller must eventually pass the returned pointer and the same `len` to
 /// [`dealloc`], and must not read or write outside `[ptr, ptr + len)`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn alloc(len: usize) -> *mut u8 {
     let mut buf = Vec::<u8>::with_capacity(len);
     let ptr = buf.as_mut_ptr();
@@ -111,10 +120,12 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// # Safety
 /// `ptr` must come from [`alloc`] and `len` must be the same length passed to
 /// it. The buffer must not be used afterwards.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn dealloc(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len != 0 {
-        drop(Vec::from_raw_parts(ptr, 0, len));
+        // SAFETY: `ptr` came from `alloc(len)`, which leaked a `Vec<u8>` of
+        // capacity `len` (this function's contract).
+        drop(unsafe { Vec::from_raw_parts(ptr, 0, len) });
     }
 }
 
@@ -127,7 +138,7 @@ static mut LAST: Option<Vec<u8>> = None;
 
 /// Pointer to the bytes produced by the most recent [`hash`] or [`hash_with`]
 /// call.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn last_ptr() -> *const u8 {
     // SAFETY: single-threaded runtime; `LAST` is only written by the hash
     // entry points.
@@ -137,6 +148,16 @@ pub extern "C" fn last_ptr() -> *const u8 {
             None => core::ptr::null(),
         }
     }
+}
+
+/// Keep `bytes` as the last result, for [`last_ptr`], and return its length.
+fn set_last(bytes: Vec<u8>) -> i32 {
+    // A PHC string is at most a few hundred bytes.
+    let len = i32::try_from(bytes.len()).unwrap_or(i32::MAX);
+    // SAFETY: single-threaded runtime, and no reference to `LAST` outlives
+    // the call that made it.
+    unsafe { *core::ptr::addr_of_mut!(LAST) = Some(bytes) };
+    len
 }
 
 fn build(m_cost: u32, t_cost: u32, p_cost: u32) -> Option<Argon2<'static>> {
@@ -168,7 +189,7 @@ fn trap_if_out_of_memory(error: password_hash::Error) -> password_hash::Error {
 /// # Safety
 /// `password_ptr` / `salt_ptr` must point at initialised buffers of the given
 /// lengths.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn hash(
     password_ptr: *const u8,
     password_len: usize,
@@ -179,8 +200,12 @@ pub unsafe extern "C" fn hash(
     p_cost: u32,
 ) -> i32 {
     bleached(|| {
-        let password = slice::from_raw_parts(password_ptr, password_len);
-        let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let password = unsafe { slice::from_raw_parts(password_ptr, password_len) };
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let salt_bytes = unsafe { slice::from_raw_parts(salt_ptr, salt_len) };
 
         let Some(argon2) = build(m_cost, t_cost, p_cost) else {
             return -1;
@@ -197,10 +222,7 @@ pub unsafe extern "C" fn hash(
             return -1;
         };
 
-        let bytes = phc.to_string().into_bytes();
-        let len = bytes.len() as i32;
-        LAST = Some(bytes);
-        len
+        set_last(phc.to_string().into_bytes())
     })
 }
 
@@ -212,7 +234,7 @@ pub unsafe extern "C" fn hash(
 ///
 /// # Safety
 /// Both pointers must reference initialised buffers of the given lengths.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn verify(
     password_ptr: *const u8,
     password_len: usize,
@@ -224,15 +246,18 @@ pub unsafe extern "C" fn verify(
         // written at older parameters keeps verifying after a cost bump. Going
         // through `verify_with` reads a versionless hash as 0x10, as the encoding
         // means; every refusal keeps this function's `-1`.
-        match verify_with(
-            password_ptr,
-            password_len,
-            stored_ptr,
-            stored_len,
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-        ) {
+        // SAFETY: this function's contract is `verify_with`'s.
+        match unsafe {
+            verify_with(
+                password_ptr,
+                password_len,
+                stored_ptr,
+                stored_len,
+                u32::MAX,
+                u32::MAX,
+                u32::MAX,
+            )
+        } {
             1 => 1,
             0 => 0,
             _ => -1,
@@ -272,7 +297,7 @@ fn algorithm(id: u32) -> Option<Algorithm> {
 /// # Safety
 /// `password_ptr` / `salt_ptr` must point at initialised buffers of the given
 /// lengths.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn hash_with(
     password_ptr: *const u8,
     password_len: usize,
@@ -285,8 +310,12 @@ pub unsafe extern "C" fn hash_with(
     output_len: usize,
 ) -> i32 {
     bleached(|| {
-        let password = slice::from_raw_parts(password_ptr, password_len);
-        let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let password = unsafe { slice::from_raw_parts(password_ptr, password_len) };
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let salt_bytes = unsafe { slice::from_raw_parts(salt_ptr, salt_len) };
 
         let Some(algorithm) = algorithm(algorithm_id) else {
             return ERR_INVALID;
@@ -305,10 +334,7 @@ pub unsafe extern "C" fn hash_with(
             return ERR_INTERNAL;
         };
 
-        let bytes = phc.to_string().into_bytes();
-        let len = bytes.len() as i32;
-        LAST = Some(bytes);
-        len
+        set_last(phc.to_string().into_bytes())
     })
 }
 
@@ -325,7 +351,8 @@ pub unsafe extern "C" fn hash_with(
 ///
 /// # Safety
 /// Both pointers must reference initialised buffers of the given lengths.
-#[no_mangle]
+#[unsafe(no_mangle)]
+#[expect(clippy::similar_names, reason = "argon2's own m, t and p costs")]
 pub unsafe extern "C" fn verify_with(
     password_ptr: *const u8,
     password_len: usize,
@@ -336,8 +363,12 @@ pub unsafe extern "C" fn verify_with(
     max_p_cost: u32,
 ) -> i32 {
     bleached(|| {
-        let password = slice::from_raw_parts(password_ptr, password_len);
-        let stored = slice::from_raw_parts(stored_ptr, stored_len);
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let password = unsafe { slice::from_raw_parts(password_ptr, password_len) };
+        // SAFETY: the caller passes initialised buffers of the given lengths
+        // (this function's contract).
+        let stored = unsafe { slice::from_raw_parts(stored_ptr, stored_len) };
 
         let Ok(stored) = core::str::from_utf8(stored) else {
             return ERR_INVALID;
