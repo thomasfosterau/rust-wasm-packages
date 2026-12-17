@@ -17,7 +17,7 @@ await verifyPassword({ hash, password: "correct horse battery staple" }); // tru
 await verifyPassword({ hash, password: "hunter2" }); // false
 ```
 
-`verifyPassword` never throws: a malformed stored hash — or a call with the wrong argument shape — returns `false`, exactly like a wrong password.
+`verifyPassword` returns `false`, exactly like a wrong password, for a malformed stored hash, a stored hash that asks for more memory or time than its limits allow, a password over 4096 bytes, or a call with the wrong argument shape. It rejects only when the computation itself fails.
 
 To choose the costs, salt, digest length or variant, or to tell a wrong password from a stored value that cannot be checked, use the synchronous `hash` and `verify`:
 

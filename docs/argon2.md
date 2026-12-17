@@ -10,14 +10,14 @@ The functions return `Promise`s so they drop into password-hashing contracts tha
 
 ## Two pairs of functions
 
-|                      | `hashPassword` / `verifyPassword`     | `hash` / `verify`                                   |
-| -------------------- | ------------------------------------- | --------------------------------------------------- |
-| Returns              | a `Promise`                           | the value, synchronously                            |
-| Variant              | argon2id                              | argon2id (default), argon2i, argon2d                |
-| Costs, salt, digest  | fixed (see [Parameters](#parameters)) | chosen by the caller                                |
-| A bad stored value   | `false`, never an exception           | an `Argon2Error` with a `code`                      |
-| A costly stored hash | computed, whatever it asks for        | refused above the [limits](#limits-on-verification) |
-| Password             | a `string`                            | a `string` or a `Uint8Array`                        |
+|                      | `hashPassword` / `verifyPassword`                   | `hash` / `verify`                                   |
+| -------------------- | --------------------------------------------------- | --------------------------------------------------- |
+| Returns              | a `Promise`                                         | the value, synchronously                            |
+| Variant              | argon2id                                            | argon2id (default), argon2i, argon2d                |
+| Costs, salt, digest  | fixed (see [Parameters](#parameters))               | chosen by the caller                                |
+| A bad stored value   | `false`                                             | an `Argon2Error` with a `code`                      |
+| A costly stored hash | `false` above the [limits](#limits-on-verification) | refused above the [limits](#limits-on-verification) |
+| Password             | a `string`                                          | a `string` or a `Uint8Array`                        |
 
 `hashPassword` and `verifyPassword` are unchanged from 0.1.x, byte for byte: the tests pin their output to hashes the published 0.1.1 package wrote. One thing about their failure path did change: when the runtime cannot allocate the memory a hash asks for, they now reject with an `Argon2Error` whose code is `internal` (the trap is its `cause`) where 0.1.x let the raw `WebAssembly.RuntimeError` through, and the calls after it work. With no options, `hash` writes exactly what `hashPassword` writes.
 
@@ -67,13 +67,18 @@ A wrong password is not an error: `verify` returns `false`.
 
 The costs of a verification come from the stored hash, and a stored hash may be corrupt or written by an attacker. `verify` therefore refuses, with `unsupported-hash` and before reserving any memory, a hash that asks for more than:
 
-| Option           | Default          |
-| ---------------- | ---------------- |
-| `maxMemoryKiB`   | 131072 (128 MiB) |
-| `maxIterations`  | 10               |
-| `maxParallelism` | 8                |
+| Option             | Default          |
+| ------------------ | ---------------- |
+| `maxMemoryKiB`     | 131072 (128 MiB) |
+| `maxIterations`    | 10               |
+| `maxParallelism`   | 8                |
+| `maxPasswordBytes` | 4096             |
 
-Each default is twice the largest value in any profile below. Raise a limit if you store hashes above it; lower them to what you actually write. `verifyPassword` has no limits — it computes whatever the stored hash asks for, and an allocation it cannot make surfaces as an `Argon2Error` with code `internal`.
+Each default is twice the largest value in any profile below. Raise a limit if you store hashes above it; lower them to what you actually write. `verifyPassword` takes the same limits as an optional second argument, `verifyPassword({ hash, password }, { maxIterations: 20 })`, and returns `false` for a hash above them.
+
+### Password length
+
+Every function refuses a password longer than 4096 UTF-8 bytes before copying it into the module, whose memory never shrinks: `hash` and `verify` throw `invalid-parameters`, `hashPassword` rejects with it, and `verifyPassword` returns `false`. `hash` and `verify` take a `maxPasswordBytes` option for longer passwords.
 
 ## Parameters
 
@@ -127,6 +132,6 @@ Compiling inside a request is forbidden at every date, which is why this package
 
 The caller manages memory: `alloc` a buffer, write into it, call, then `dealloc`. `hash` and `verify` are frozen at their 0.1.x behaviour.
 
-## `verifyPassword` never throws
+## `verifyPassword` returns `false` for a bad stored value
 
-`verifyPassword` returns `false` for a malformed or foreign stored value (a legacy `pbkdf2-sha256$…` hash, say), so one bad row fails verification instead of failing the request. That is deliberate, but it means a call with the wrong argument shape also returns `false` silently, which looks identical to a wrong password. It takes a single object — `verifyPassword({ hash, password })` — not positional arguments.
+`verifyPassword` returns `false` for a malformed or foreign stored value (a legacy `pbkdf2-sha256$…` hash, say), a stored hash above its limits and a password over 4096 bytes, so one bad or hostile row fails verification instead of failing the request. It rejects only for invalid options and, with `internal`, when the computation itself fails. That is deliberate, but it means a call with the wrong argument shape also returns `false` silently, which looks identical to a wrong password. It takes a single object — `verifyPassword({ hash, password })` — not positional arguments.
