@@ -32,7 +32,7 @@ On Cloudflare Workers this needs a compatibility date of 2025-06-01 or later, or
 
 ## Documentation
 
-- [Reference and design notes](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/docs/argon2.md) — every option and error code, the cost profiles, limits on verification, Workers requirements and the low-level entry.
+- [Reference and design notes](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/docs/argon2.md) — every option and error code, the cost profiles, limits on verification, Workers requirements and the wasm-bindgen boundary.
 - [Architecture](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/docs/ARCHITECTURE.md) — how the wasm is embedded and why.
 - [Changelog](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/packages/argon2/CHANGELOG.md)
 - [Contributing](https://github.com/thomasfosterau/rust-wasm-packages/blob/trunk/CONTRIBUTING.md)
