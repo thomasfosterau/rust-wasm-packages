@@ -1,0 +1,40 @@
+[package]
+name = "thomasfosterau-scrypt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "scrypt key derivation and password hashing for Cloudflare Workers, compiled to wasm32-unknown-unknown"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# `phc` gives the self-describing `$scrypt$` PHC string encode/decode. No
+# default features: the defaults pull `getrandom` for salt generation, a
+# syscall surface this target deliberately has none of, and `rayon`, which
+# would want threads. Salts come from the caller (Web Crypto).
+scrypt = { version = "0.12", default-features = false, features = ["phc"] }
+# The JS boundary. The `wasm-bindgen` CLI that generates the glue must be this
+# exact version (scripts/build-wasm.ts reads it from Cargo.lock), so Dependabot
+# moves the two together.
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+# Not stripped here: wasm-bindgen reads the `target_features` section, and
+# wasm-opt strips what is left after it.
+strip = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "warn"

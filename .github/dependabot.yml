@@ -74,6 +74,28 @@ updates:
         patterns:
           - "wasm-bindgen*"
 
+  - package-ecosystem: "cargo"
+    directory: "/packages/scrypt"
+    schedule:
+      interval: "weekly"
+      day: "wednesday"
+      time: "06:00"
+      timezone: "Australia/Melbourne"
+    assignees:
+      - thomasfosterau
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "chore"
+    cooldown:
+      default-days: 1
+    # The wasm-bindgen crates move together. The build installs the CLI at the
+    # version Cargo.lock names, so nothing else moves by hand.
+    groups:
+      wasm-bindgen:
+        patterns:
+          - "wasm-bindgen*"
+
   # Workflows pin each action to a commit SHA with a version comment, which
   # Dependabot keeps current.
   - package-ecosystem: "github-actions"

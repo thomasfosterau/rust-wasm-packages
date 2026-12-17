@@ -1,10 +1,11 @@
 # Releasing
 
 Releases are automated with [Changesets](https://github.com/changesets/changesets)
-and the **Release** GitHub workflow (`.github/workflows/release.yml`). One
-package is currently published from this monorepo:
+and the **Release** GitHub workflow (`.github/workflows/release.yml`). These
+packages are published from this monorepo:
 
 - `@thomasfosterau/argon2` (`packages/argon2`)
+- `@thomasfosterau/scrypt` (`packages/scrypt`)
 
 ## One-time repository setup (required)
 
@@ -22,7 +23,7 @@ via OIDC** — no long-lived `NPM_TOKEN`. The workflow already has
    so no version PR is opened.
 
 2. **Configure a trusted publisher for each package on npmjs.com.**
-   On `@thomasfosterau/argon2`, go to _Settings → Trusted Publisher_ and add a
+   On each package (`@thomasfosterau/argon2`, `@thomasfosterau/scrypt`), go to _Settings → Trusted Publisher_ and add a
    GitHub Actions publisher:
    - Organization or user: `thomasfosterau`
    - Repository: `rust-wasm-packages`
@@ -41,11 +42,11 @@ via OIDC** — no long-lived `NPM_TOKEN`. The workflow already has
    > rustup target add wasm32-unknown-unknown
    > vp install
    > vp run -r build
-   > ls -la packages/argon2/dist/index.js   # ~98 kB, not ~5 kB — see below
+   > ls -la packages/<name>/dist/index.js   # ~100 kB, not ~5 kB — see below
    > # 2. `pnpm publish`, NOT `npm publish`: this is a pnpm workspace declared in
    > #    pnpm-workspace.yaml, and npm's `-w` flag only reads a `workspaces`
    > #    field in package.json, so `npm publish -w <name>` fails outright here.
-   > cd packages/argon2 && pnpm publish --access public --no-git-checks
+   > cd packages/<name> && pnpm publish --access public --no-git-checks
    > ```
    >
    > Then add the trusted publisher and let OIDC handle every release after.
