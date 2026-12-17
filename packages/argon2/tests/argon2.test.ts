@@ -10,6 +10,7 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   Argon2Error,
+  deriveKey,
   hash,
   hashPassword,
   verify,
@@ -118,8 +119,8 @@ function refuseWith(refusal: number, position: number, value: number) {
     };
 }
 
-/** `hash` refuses an unknown variant, its fifth argument. */
-const hashRefusing = (refusal: number) => refuseWith(refusal, 4, 99);
+/** `hash` refuses an unknown variant, its ninth raw argument (each slice is two). */
+const hashRefusing = (refusal: number) => refuseWith(refusal, 8, 99);
 /** `verify` refuses an empty stored value; its fourth argument is the length. */
 const verifyRefusing = (refusal: number) => refuseWith(refusal, 3, 0);
 
@@ -341,6 +342,17 @@ describe("a module that disagrees with the wrapper", () => {
   ])("maps hash refusing %s to a typed error", (_label, refusal, expected) => {
     withOverriddenExports({ hash: hashRefusing(refusal) }, () => {
       expect(codeOf(() => hash(PASSWORD, CHEAP))).toBe(expected);
+    });
+  });
+
+  it.each([
+    ["an invalid argument", 1, "invalid-parameters"],
+    ["a failed computation", 3, "internal"],
+  ])("maps derive refusing %s to a typed error", (_label, refusal, expected) => {
+    withOverriddenExports({ derive: hashRefusing(refusal) }, () => {
+      expect(codeOf(() => deriveKey(PASSWORD, { ...CHEAP, salt: FIXED_SALT, length: 32 }))).toBe(
+        expected,
+      );
     });
   });
 
@@ -567,7 +579,7 @@ describe("the compiled module", () => {
     ]);
   });
 
-  it("exports the two entry points and wasm-bindgen's own, nothing else", () => {
+  it("exports the three entry points and wasm-bindgen's own, nothing else", () => {
     expect(
       new Set(WebAssembly.Module.exports(compiledModule()).map((entry) => entry.name)),
     ).toEqual(
@@ -575,6 +587,7 @@ describe("the compiled module", () => {
         "memory",
         "hash",
         "verify",
+        "derive",
         "__abort_handler",
         "__instance_terminated",
         "__wbindgen_externrefs",
