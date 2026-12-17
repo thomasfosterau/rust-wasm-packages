@@ -41,8 +41,14 @@ jobs:
           # Nothing in CI pushes, so the checkout keeps no git credentials.
           persist-credentials: false
 
-      # Only a cache: the crates are compiled by the `ci` task, and the wasm
-      # target is installed by rustup from rust-toolchain.toml when it does.
+      # Installs the toolchain rust-toolchain.toml names, and keys the cache on
+      # its exact version: `target/` built by an older compiler is rebuilt
+      # anyway, and an exact key hit would never save the rebuilt one.
+      - name: Rust version
+        id: rust
+        run: echo "version=$(rustc --version)" >> "$GITHUB_OUTPUT"
+
+      # Only a cache: the crates are compiled by the `ci` task.
       - name: Cache cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -50,7 +56,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             packages/*/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('packages/*/Cargo.lock') }}
+            target/wasm-bindgen-cli-*
+          key: cargo-${{ runner.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('packages/*/Cargo.lock') }}
           restore-keys: cargo-${{ runner.os }}-
 
       - name: Setup Vite+

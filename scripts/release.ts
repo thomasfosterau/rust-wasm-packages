@@ -32,7 +32,7 @@ const root = resolve(import.meta.dirname, "..");
 const readManifest = (dir: string): Manifest =>
   // SAFETY: a workspace package's own `package.json` always has `name` and
   // `version`; every other field `Manifest` reads is optional.
-  JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8")) as Manifest;
+  JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
 
 const isPublished = async (name: string, version: string): Promise<boolean> => {
   const url = `https://registry.npmjs.org/${name.replace("/", "%2F")}/${version}`;
@@ -85,9 +85,9 @@ const writeSbom = (name: string, tarballPath: string, sbomPath: string): void =>
   );
   // SAFETY: `pnpm sbom --sbom-format cyclonedx` writes a CycloneDX document,
   // which always has `metadata.component` for the package it describes.
-  const bom = JSON.parse(readFileSync(sbomPath, "utf8")) as {
+  const bom: {
     metadata: { component: { hashes?: Array<{ alg: string; content: string }> } };
-  };
+  } = JSON.parse(readFileSync(sbomPath, "utf8"));
   const digest = createHash("sha512").update(readFileSync(tarballPath)).digest("hex");
   bom.metadata.component.hashes = [{ alg: "SHA-512", content: digest }];
   writeFileSync(sbomPath, `${JSON.stringify(bom, null, 2)}\n`);
@@ -105,13 +105,13 @@ const pack = async (out: string): Promise<void> => {
     // SAFETY: `pnpm pack --json` prints one object whose `filename` is the
     // tarball's absolute path.
     // pnpm rewrites `catalog:` and `workspace:` specifiers as it packs.
-    const packed = JSON.parse(
+    const packed: { readonly filename: string } = JSON.parse(
       execFileSync("vp", ["pm", "pack", "--pack-destination", out, "--json"], {
         cwd: join(root, dir),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "inherit"],
       }),
-    ) as { readonly filename: string };
+    );
     const tarball = packed.filename.slice(packed.filename.lastIndexOf("/") + 1);
     const sbom = tarball.replace(/\.tgz$/, ".cdx.json");
     writeSbom(manifest.name, join(out, tarball), join(out, sbom));
@@ -201,9 +201,9 @@ const released = (tag: string): boolean => {
 const tag = (sha: string, out: string): void => {
   // SAFETY: `pack` wrote this file from `Entry` values, and the artifact
   // carries it unchanged between jobs of one run.
-  const entries = JSON.parse(
+  const entries: ReadonlyArray<Entry> = JSON.parse(
     readFileSync(join(out, "manifest.json"), "utf8"),
-  ) as ReadonlyArray<Entry>;
+  );
   for (const entry of entries) {
     const name = `${entry.name}@${entry.version}`;
     if (released(name)) {

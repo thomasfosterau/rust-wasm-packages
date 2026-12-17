@@ -38,8 +38,13 @@ updates:
       - dependency-name: "vite"
       - dependency-name: "vitest"
       - dependency-name: "@vitest/*"
-    # Every dependency here is development-only, so this takes them all.
+    # Every dependency here is development-only. vite-plus comes first, in a
+    # PR of its own, because its by-hand moves (above) belong on that PR; the
+    # toolchain group takes everything else.
     groups:
+      vite-plus:
+        patterns:
+          - "vite-plus"
       toolchain:
         dependency-type: "development"
         patterns:
@@ -62,6 +67,12 @@ updates:
       prefix: "chore"
     cooldown:
       default-days: 1
+    # The wasm-bindgen crates move together. The build installs the CLI at the
+    # version Cargo.lock names, so nothing else moves by hand.
+    groups:
+      wasm-bindgen:
+        patterns:
+          - "wasm-bindgen*"
 
   # Workflows pin each action to a commit SHA with a version comment, which
   # Dependabot keeps current.

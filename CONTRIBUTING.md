@@ -14,6 +14,8 @@ vp install
 
 `packageManager` pins pnpm with the SHA-512 of its `pnpm` npm tarball, and Vite+ fails on a mismatch. From pnpm 12 the executable is in the `@pnpm/exe.*` platform package, which the pin does not cover: Vite+ checks that against the registry's `dist.integrity`. After changing the version, print the new pin with `vp pm view pnpm@<v> dist.integrity | cut -d- -f2 | base64 -d | od -An -v -tx1 | tr -d ' \n'` and write it as `pnpm@<v>+sha512.<hex>`.
 
+Every external version lives in the `pnpm-workspace.yaml` catalog (`catalogMode: strict`); `package.json` files name only `catalog:`. After editing the catalog, run `vp install` and commit `pnpm-lock.yaml`. Dependabot opens `vite-plus` in a PR of its own; on that PR, by hand, re-run `vp migrate` (it moves the `vite` alias), set `@vitest/coverage-istanbul` to the vitest `vite-plus` bundles, and move the devcontainer image tag.
+
 ## The loop
 
 One command runs everything CI runs, in order, and stops at the first failure:
@@ -31,6 +33,8 @@ vp run -r check:rust  # cargo fmt --check and Clippy with warnings denied
 vp run -r test    # every package's Vitest suite, against the real compiled wasm
 pnpm audit --audit-level high  # known high-severity advisories (network)
 ```
+
+`vp run bench` compares the argon2 implementations and rewrites [docs/benchmarks.md](docs/benchmarks.md) (the private `bench/` package). It is not part of `ci`; run it on a quiet machine before committing a new table.
 
 Build first on a clean checkout: `src/wasm.generated.ts` is generated, never committed, and nothing type-checks until `build:wasm` has emitted it.
 

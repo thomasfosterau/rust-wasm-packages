@@ -106,9 +106,36 @@ async function freePort(): Promise<number> {
 async function start(compatibilityDate: string, flags: readonly string[] = []): Promise<Runtime> {
   if (!existsSync(workerdBinary)) throw new Error(`no workerd binary at ${workerdBinary}`);
   if (!existsSync(bundle)) throw new Error(`no built bundle at ${bundle}; run the build first`);
+  return launch(compatibilityDate, flags, 3);
+}
 
+/**
+ * The port {@link freePort} found can be taken before workerd binds it; that
+ * one failure is retried on a new port, up to `attempts` times.
+ */
+async function launch(
+  compatibilityDate: string,
+  flags: readonly string[],
+  attempts: number,
+): Promise<Runtime> {
+  try {
+    return await serve(compatibilityDate, flags, await freePort());
+  } catch (error) {
+    if (attempts > 1 && error instanceof PortTakenError) {
+      return launch(compatibilityDate, flags, attempts - 1);
+    }
+    throw error;
+  }
+}
+
+class PortTakenError extends Error {}
+
+async function serve(
+  compatibilityDate: string,
+  flags: readonly string[],
+  port: number,
+): Promise<Runtime> {
   const directory = mkdtempSync(join(tmpdir(), "argon2-workerd-"));
-  const port = await freePort();
   copyFileSync(bundle, join(directory, "argon2.js"));
   writeFileSync(join(directory, "worker.js"), WORKER);
   writeFileSync(
@@ -145,7 +172,7 @@ const worker :Workerd.Worker = (
 
   const origin = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
+  const poll = async (): Promise<Runtime> => {
     const answered = await Promise.race([
       fetch(origin).then(
         () => true,
@@ -156,18 +183,25 @@ const worker :Workerd.Worker = (
     if (answered === true) return { origin, stop };
     if (answered === "exited") {
       stop();
+      if (/address already in use/i.test(output)) throw new PortTakenError(output);
       throw new Error(`workerd exited during startup:\n${output}`);
     }
+    if (Date.now() >= deadline) {
+      stop();
+      throw new Error(`workerd did not answer within 20 seconds:\n${output}`);
+    }
     await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  stop();
-  throw new Error(`workerd did not answer within 20 seconds:\n${output}`);
+    return poll();
+  };
+  return poll();
 }
 
 async function getJson(runtime: Runtime, path: string): Promise<Record<string, unknown>> {
   const response = await fetch(`${runtime.origin}${path}`);
   expect(response.status).toBe(200);
-  return (await response.json()) as Record<string, unknown>;
+  const body: unknown = await response.json();
+  expect(body).toBeTypeOf("object");
+  return Object(body);
 }
 
 describe("inside workerd at compatibility date 2025-06-01", () => {
@@ -209,19 +243,12 @@ describe("inside workerd at compatibility date 2025-06-01", () => {
     expect(await getJson(runtime, "/exhaust")).toEqual({ code: "internal", verifiedAfter: true });
   });
 
-  it.each([
-    ["default", "memoryKiB=19456&iterations=2&parallelism=1", 10],
-    ["server", "memoryKiB=65536&iterations=3&parallelism=4", 5],
-  ])("reports the time per hash at the %s profile", async (profile, query, count) => {
-    // Warm up, so that growing the module's memory is not part of the figure.
-    const warm = await getJson(runtime, `/hash?${query}&count=1`);
-    expect(verify("password", String(warm["last"]), { maxMemoryKiB: 65_536 })).toBe(true);
-
-    const started = performance.now();
-    await getJson(runtime, `/hash?${query}&count=${count}`);
-    const perHash = (performance.now() - started) / count;
-    console.info(`workerd, ${profile} profile (${query}): ${perHash.toFixed(1)} ms per hash`);
-    expect(perHash).toBeGreaterThan(0);
+  it("hashes at the server profile, 64 MiB over four lanes", async () => {
+    const result = await getJson(
+      runtime,
+      "/hash?memoryKiB=65536&iterations=3&parallelism=4&count=1",
+    );
+    expect(verify("password", String(result["last"]), { maxMemoryKiB: 65_536 })).toBe(true);
   });
 });
 
