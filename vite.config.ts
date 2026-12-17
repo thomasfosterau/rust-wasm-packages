@@ -33,7 +33,7 @@ export default defineConfig({
 
   /** `vp check` (Oxlint + tsgolint) — type-aware across all packages. */
   lint: {
-    ignorePatterns: ["**/dist/**", "**/target/**"],
+    ignorePatterns: ["**/dist/**", "**/target/**", "**/*.generated.js"],
     plugins: ["typescript", "unicorn", "oxc", "import", "promise", "vitest", "jsdoc"],
     categories: { correctness: "error", suspicious: "error", perf: "error" },
     rules: {
@@ -60,6 +60,12 @@ export default defineConfig({
   fmt: {
     // `*.generated.ts` is a multi-megabyte base64 blob emitted by
     // `build:wasm`; there is nothing to format and everything to slow down.
-    ignorePatterns: ["**/dist/**", "**/target/**", "**/*.generated.ts"],
+    ignorePatterns: [
+      "**/dist/**",
+      "**/target/**",
+      "**/*.generated.ts",
+      "**/*.generated.js",
+      "**/*.generated.d.ts",
+    ],
   },
 });

@@ -23,13 +23,20 @@ argon2 = { version = "0.6", default-features = false, features = [
 # Not used directly: enables `zeroize` on the Blake2b hasher argon2 uses, so
 # its buffer, which holds password bytes while H0 is absorbed, is wiped on drop.
 blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+# The JS boundary. No default features: `std` is all the exports need, and the
+# `msrv` feature's extra glue is not wanted. The `wasm-bindgen` CLI that
+# generates the glue must be this exact version (scripts/build-wasm.ts reads
+# it from Cargo.lock), so Dependabot moves the two together.
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
 
 [profile.release]
 opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
-strip = true
+# Not stripped here: wasm-bindgen reads the `target_features` section, and
+# wasm-opt strips what is left after it.
+strip = false
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

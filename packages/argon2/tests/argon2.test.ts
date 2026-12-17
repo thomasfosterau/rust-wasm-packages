@@ -14,7 +14,6 @@ import {
   hashPassword,
   verify,
   verifyPassword,
-  wasmModule,
   type Argon2ErrorCode,
 } from "../src/index.ts";
 import { FIXED_SALT, PUBLISHED_0_1_1, REFERENCE, VERSION_16 } from "./fixtures/hashes.ts";
@@ -63,6 +62,66 @@ function freshInstanceMemory(): WebAssembly.Memory {
   if (memory === undefined) throw new Error("no replacement instance was created");
   return memory;
 }
+
+const UNALLOCATABLE = { memoryKiB: 4_194_303, iterations: 1 } as const;
+
+type RawExport = (...args: number[]) => unknown;
+
+/**
+ * Replace the module's instance, through a trap, with one whose exports are
+ * the real ones with `overrides` in front; each override is given the real
+ * export to call. The overrides answer only while `run` runs; afterwards they
+ * hand every call to the real export.
+ */
+function withOverriddenExports(
+  overrides: Record<string, (real: RawExport, exports: WebAssembly.Exports) => RawExport>,
+  run: () => void,
+): void {
+  const Instance = WebAssembly.Instance;
+  let active = true;
+  vi.spyOn(WebAssembly, "Instance").mockImplementation(function override(module, imports) {
+    const real = new Instance(module, imports).exports;
+    const exports: WebAssembly.Exports = { ...real };
+    for (const [name, makeStub] of Object.entries(overrides)) {
+      const original = real[name];
+      if (typeof original !== "function") throw new Error(`no export named ${name}`);
+      const forward: RawExport = (...args) => Reflect.apply(original, undefined, args);
+      const stub = makeStub(forward, real);
+      exports[name] = (...args: number[]) => (active ? stub(...args) : forward(...args));
+    }
+    return { exports };
+  });
+  expect(codeOf(() => hash(PASSWORD, UNALLOCATABLE))).toBe("internal");
+  try {
+    run();
+  } finally {
+    active = false;
+  }
+}
+
+/**
+ * An override that makes a raw export refuse with `refusal`. It calls the real
+ * export with the argument at `position` replaced by `value`, which makes the
+ * module refuse for real, then swaps the refusal it put in wasm-bindgen's
+ * externref table for `refusal`. The index is the second-to-last result.
+ */
+function refuseWith(refusal: number, position: number, value: number) {
+  return (real: RawExport, exports: WebAssembly.Exports): RawExport =>
+    (...args) => {
+      const result = real(...args.map((arg, index) => (index === position ? value : arg)));
+      const table = exports["__wbindgen_externrefs"];
+      if (!Array.isArray(result) || !(table instanceof WebAssembly.Table)) {
+        throw new Error("not a refusal from a wasm-bindgen export");
+      }
+      table.set(Number(result.at(-2)), refusal);
+      return result;
+    };
+}
+
+/** `hash` refuses an unknown variant, its fifth argument. */
+const hashRefusing = (refusal: number) => refuseWith(refusal, 4, 99);
+/** `verify` refuses an empty stored value; its fourth argument is the length. */
+const verifyRefusing = (refusal: number) => refuseWith(refusal, 3, 0);
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -150,8 +209,17 @@ describe("hash", () => {
     ["a generated salt one byte too long", { saltLength: 49 }],
     ["both a salt and a salt length", { salt: FIXED_SALT, saltLength: 16 }],
   ])("rejects %s before entering wasm", (_label, options) => {
-    const entered = vi.spyOn(WebAssembly.Instance.prototype, "exports", "get");
-    expect(codeOf(() => hash(PASSWORD, options))).toBe("invalid-parameters");
+    const entered = vi.fn<RawExport>();
+    withOverriddenExports(
+      {
+        hash:
+          (real) =>
+          (...args) => (entered(...args), real(...args)),
+      },
+      () => {
+        expect(codeOf(() => hash(PASSWORD, options))).toBe("invalid-parameters");
+      },
+    );
     expect(entered).not.toHaveBeenCalled();
   });
 
@@ -265,65 +333,55 @@ describe("verify", () => {
   });
 });
 
-const UNALLOCATABLE = { memoryKiB: 4_194_303, iterations: 1 } as const;
-
-/**
- * Replace the module's instance, through a trap, with one whose exports are
- * the real ones with `overrides` in front. The overrides answer only while
- * `run` runs; afterwards they hand every call to the real export.
- */
-function withOverriddenExports(
-  overrides: Record<string, (...args: number[]) => number>,
-  run: () => void,
-): void {
-  const Instance = WebAssembly.Instance;
-  let active = true;
-  vi.spyOn(WebAssembly, "Instance").mockImplementation(function override(module, imports) {
-    const real = new Instance(module, imports).exports;
-    const exports: WebAssembly.Exports = { ...real };
-    for (const [name, stub] of Object.entries(overrides)) {
-      const original = real[name];
-      if (typeof original !== "function") throw new Error(`no export named ${name}`);
-      exports[name] = (...args: number[]) =>
-        active ? stub(...args) : Reflect.apply(original, undefined, args);
-    }
-    return { exports };
-  });
-  expect(codeOf(() => hash(PASSWORD, UNALLOCATABLE))).toBe("internal");
-  try {
-    run();
-  } finally {
-    active = false;
-  }
-}
-
 describe("a module that disagrees with the wrapper", () => {
   it.each([
-    ["an invalid argument", -1, "invalid-parameters"],
-    ["a failed allocation", -3, "internal"],
-  ])("maps hash_with refusing %s to a typed error", (_label, code, expected) => {
-    withOverriddenExports({ hash_with: () => code }, () => {
+    ["an invalid argument", 1, "invalid-parameters"],
+    ["a salt it cannot encode", 2, "invalid-parameters"],
+    ["a failed computation", 3, "internal"],
+  ])("maps hash refusing %s to a typed error", (_label, refusal, expected) => {
+    withOverriddenExports({ hash: hashRefusing(refusal) }, () => {
       expect(codeOf(() => hash(PASSWORD, CHEAP))).toBe(expected);
     });
   });
 
   it("fails hashPassword with internal when hash refuses", async () => {
     let attempt: Promise<string> | undefined;
-    withOverriddenExports({ hash: () => -1 }, () => {
+    withOverriddenExports({ hash: hashRefusing(1) }, () => {
       attempt = hashPassword(PASSWORD);
     });
     await expect(attempt).rejects.toMatchObject({ code: "internal" });
   });
 
-  it("fails with internal on a verify_with result it does not know", () => {
-    withOverriddenExports({ verify_with: () => 7 }, () => {
+  it.each([
+    ["a failed computation", 3],
+    ["a refusal it does not know", 7],
+  ])("fails verify with internal on %s", (_label, refusal) => {
+    withOverriddenExports({ verify: verifyRefusing(refusal) }, () => {
       expect(codeOf(() => verify(PASSWORD, REFERENCE[0].hash))).toBe("internal");
     });
   });
 
+  it("fails with internal, without retiring the instance, on an error that is not a trap", () => {
+    const thrown = new TypeError("not a trap");
+    withOverriddenExports(
+      {
+        verify: () => () => {
+          throw thrown;
+        },
+      },
+      () => {
+        const instantiated = vi.mocked(WebAssembly.Instance).mock.calls.length;
+        const error = argon2ErrorOf(() => verify(PASSWORD, REFERENCE[0].hash));
+        expect(error.code).toBe("internal");
+        expect(error.cause).toBe(thrown);
+        expect(vi.mocked(WebAssembly.Instance).mock.calls).toHaveLength(instantiated);
+      },
+    );
+  });
+
   it("refuses to run on an instance without the expected exports", () => {
     vi.spyOn(WebAssembly, "Instance").mockImplementation(function empty() {
-      return { exports: {} };
+      return { exports: { __wbindgen_start: () => undefined } };
     });
     const error = argon2ErrorOf(() => hash(PASSWORD, UNALLOCATABLE));
     expect(error.cause).toBeInstanceOf(AggregateError);
@@ -488,26 +546,44 @@ describe("password length", () => {
   });
 });
 
-describe("wasmModule", () => {
-  it("is the compiled module, exporting the documented C ABI", () => {
-    expect(wasmModule).toBeInstanceOf(WebAssembly.Module);
-    expect(new Set(WebAssembly.Module.exports(wasmModule).map((entry) => entry.name))).toEqual(
-      new Set([
-        "alloc",
-        "dealloc",
-        "hash",
-        "hash_with",
-        "last_ptr",
-        "memory",
-        "verify",
-        "verify_with",
-      ]),
-    );
-    expect(WebAssembly.Module.imports(wasmModule)).toEqual([]);
+/** The module the package instantiates, captured from its next instantiation. */
+function compiledModule(): WebAssembly.Module {
+  const Instance = WebAssembly.Instance;
+  let module: WebAssembly.Module | undefined;
+  vi.spyOn(WebAssembly, "Instance").mockImplementation(function capture(compiled, imports) {
+    module = compiled;
+    return new Instance(compiled, imports);
+  });
+  expect(codeOf(() => hash(PASSWORD, UNALLOCATABLE))).toBe("internal");
+  if (module === undefined) throw new Error("no instance was created");
+  return module;
+}
+
+describe("the compiled module", () => {
+  it("imports only what docs/argon2.md lists", () => {
+    expect(WebAssembly.Module.imports(compiledModule())).toEqual([
+      { module: "./argon2_bg.js", name: "__wbindgen_init_externref_table", kind: "function" },
+      { module: "./argon2_bg.js", name: "__wbindgen_generic_0000000000000001", kind: "function" },
+    ]);
   });
 
-  it("can be instantiated and driven by a caller directly", () => {
-    const { exports } = new WebAssembly.Instance(wasmModule, {});
-    expect(typeof exports["hash_with"]).toBe("function");
+  it("exports the two entry points and wasm-bindgen's own, nothing else", () => {
+    expect(
+      new Set(WebAssembly.Module.exports(compiledModule()).map((entry) => entry.name)),
+    ).toEqual(
+      new Set([
+        "memory",
+        "hash",
+        "verify",
+        "__abort_handler",
+        "__instance_terminated",
+        "__wbindgen_externrefs",
+        "__wbindgen_malloc",
+        "__wbindgen_free",
+        "__wbindgen_realloc",
+        "__externref_table_dealloc",
+        "__wbindgen_start",
+      ]),
+    );
   });
 });

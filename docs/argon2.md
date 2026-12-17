@@ -115,22 +115,18 @@ Compiling inside a request is forbidden at every date, which is why this package
 - **A failed allocation.** The crate is built with `panic = "abort"`, so a memory cost the runtime cannot provide traps. The trapped instance is never used again: it is dropped and wiped, the call fails with `internal`, and later calls run on a fresh instance of the same compiled module. If that fresh instance cannot be created, there is no instance at all — each later call tries to create one before doing anything else, and fails with `internal` until it can.
 - **Concurrency.** Each call runs to completion on the calling thread and copies its result out before returning, so two requests in one isolate can never interleave inside the module. Nothing is spawned.
 
-## The low-level entry
+## The boundary
 
-`wasmModule` is the compiled `WebAssembly.Module`, exported so that an adapter needing the C ABI does not have to embed the bytes itself. Instantiating it — `new WebAssembly.Instance(wasmModule, {})` — is allowed inside a request, and it imports nothing.
+The wrapper talks to the module through [wasm-bindgen](https://wasm-bindgen.github.io/wasm-bindgen/) glue (`--target web`), not a hand-written C ABI. The build runs the `wasm-bindgen` CLI at exactly the version of the `wasm-bindgen` crate in `Cargo.lock` (installing it under `target/` the first time), so the two never disagree. The package compiles the embedded bytes once at module scope and hands the compiled module to the glue's `initSync({ module })`; instantiating a compiled module is allowed inside a request, which is how a trapped instance is replaced.
 
-| Export                                                                                     | Returns                                                                                                                                |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `memory`                                                                                   | The linear memory.                                                                                                                     |
-| `alloc(len)`                                                                               | A pointer to `len` bytes.                                                                                                              |
-| `dealloc(ptr, len)`                                                                        | Nothing; releases a buffer from `alloc`.                                                                                               |
-| `hash(password, passwordLen, salt, saltLen, mCost, tCost, pCost)`                          | The length of an argon2id PHC string at `last_ptr()`, or `-1`.                                                                         |
-| `hash_with(password, passwordLen, salt, saltLen, variant, mCost, tCost, pCost, outputLen)` | The same; `variant` is 0 (argon2d), 1 (argon2i) or 2 (argon2id). `-1` invalid parameters, `-2` salt cannot be encoded, `-3` failure.   |
-| `last_ptr()`                                                                               | A pointer to the last PHC string written.                                                                                              |
-| `verify(password, passwordLen, stored, storedLen)`                                         | `1` match, `0` mismatch, `-1` anything else.                                                                                           |
-| `verify_with(password, passwordLen, stored, storedLen, maxMCost, maxTCost, maxPCost)`      | `1` match, `0` mismatch, `-1` not a PHC string with salt and digest, `-2` not a verifiable argon2 hash or above a limit, `-3` failure. |
+The module imports only these, both from the glue, and `tests/argon2.test.ts` fails if another appears (a new import usually means the Rust side reached for a JavaScript or platform API):
 
-The caller manages memory: `alloc` a buffer, write into it, call, then `dealloc`. `hash` and `verify` are frozen at their 0.1.x behaviour.
+| Import                                                 | What it is                                                     |
+| ------------------------------------------------------ | -------------------------------------------------------------- |
+| `./argon2_bg.js` `__wbindgen_init_externref_table`     | Sets up the table wasm-bindgen keeps JavaScript values in.     |
+| `./argon2_bg.js` `__wbindgen_generic_0000000000000001` | Turns a refusal (a `Refusal` enum value) into a thrown number. |
+
+The module is internal: 0.3.0 removed the `wasmModule` export and the C ABI it documented. Use `hash`, `verify`, `hashPassword` and `verifyPassword`.
 
 ## `verifyPassword` returns `false` for a bad stored value
 

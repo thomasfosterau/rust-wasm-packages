@@ -20,15 +20,25 @@
  * this viable on workerd — there is no async task pool, and therefore no
  * `Worker` for the runtime to refuse to spawn.
  *
- * The module compiles and instantiates the wasm once, at module scope. That is
- * startup work, not per-request: Workers permits synchronous
- * `WebAssembly.Module` construction during startup and forbids it inside a
- * request, so this must stay at the top level and must not be moved into a
- * lazy per-call path.
+ * The module compiles the wasm once, at module scope, and instantiates it with
+ * the wasm-bindgen glue's `initSync`. Compiling is startup work, not
+ * per-request: Workers permits synchronous `WebAssembly.Module` construction
+ * during startup and forbids it inside a request, so it must stay at the top
+ * level and must not be moved into a lazy per-call path. Instantiating the
+ * compiled module is allowed anywhere, which is how a trapped instance is
+ * replaced.
  *
  * @module argon2
  */
 
+import {
+  __reset as resetBindings,
+  hash as wasmHash,
+  initSync,
+  Refusal,
+  verify as wasmVerify,
+  type InitOutput,
+} from "./bindings.generated.js";
 import { WASM_BASE64 } from "./wasm.generated.ts";
 
 /**
@@ -160,54 +170,6 @@ export interface VerifyOptions {
   readonly maxPasswordBytes?: number;
 }
 
-/**
- * The module's C ABI. Linear memory is managed by the caller: `alloc` a
- * buffer, write into it, call, then `dealloc`. `hash` and `hash_with` return
- * the length of a PHC string to read at `last_ptr()`, or a negative error
- * code. See `src/lib.rs` for each function's contract.
- */
-interface Argon2Exports {
-  readonly memory: WebAssembly.Memory;
-  readonly alloc: (len: number) => number;
-  readonly dealloc: (ptr: number, len: number) => void;
-  readonly last_ptr: () => number;
-  readonly hash: (
-    passwordPtr: number,
-    passwordLen: number,
-    saltPtr: number,
-    saltLen: number,
-    memoryKib: number,
-    iterations: number,
-    parallelism: number,
-  ) => number;
-  readonly verify: (
-    passwordPtr: number,
-    passwordLen: number,
-    storedPtr: number,
-    storedLen: number,
-  ) => number;
-  readonly hash_with: (
-    passwordPtr: number,
-    passwordLen: number,
-    saltPtr: number,
-    saltLen: number,
-    variant: number,
-    memoryKib: number,
-    iterations: number,
-    parallelism: number,
-    hashLen: number,
-  ) => number;
-  readonly verify_with: (
-    passwordPtr: number,
-    passwordLen: number,
-    storedPtr: number,
-    storedLen: number,
-    maxMemoryKib: number,
-    maxIterations: number,
-    maxParallelism: number,
-  ) => number;
-}
-
 // Returns `Uint8Array<ArrayBuffer>` rather than the default
 // `Uint8Array<ArrayBufferLike>`: `WebAssembly.Module` takes a `BufferSource`,
 // which does not accept a view over a `SharedArrayBuffer`. Allocating the
@@ -222,44 +184,25 @@ function decodeBase64(value: string): Uint8Array<ArrayBuffer> {
 }
 
 /**
- * The compiled argon2 module, for callers that want the C ABI directly
- * (documented in `docs/argon2.md`) without embedding the bytes themselves.
- *
- * Compiled once, here, at module scope: Workers permits synchronous
- * `WebAssembly.Module` construction during startup and forbids it inside a
- * request. Instantiating an already compiled module — `new
- * WebAssembly.Instance(wasmModule, {})` — is allowed anywhere.
+ * The compiled argon2 module. Compiled once, here, at module scope: Workers
+ * permits synchronous `WebAssembly.Module` construction during startup and
+ * forbids it inside a request. Instantiating it, which the glue's `initSync`
+ * does with `new WebAssembly.Instance`, is allowed anywhere.
  */
-export const wasmModule: WebAssembly.Module = new WebAssembly.Module(decodeBase64(WASM_BASE64));
+const compiled = new WebAssembly.Module(decodeBase64(WASM_BASE64));
 
-// The module imports nothing (`wasm32-unknown-unknown`, salt supplied by the
-// caller), so instantiation needs no import object and behaves identically
-// under Vitest's module runner and a deployed Worker.
-function instantiate(): Argon2Exports {
-  const { exports } = new WebAssembly.Instance(wasmModule, {});
-  if (!isArgon2Exports(exports)) {
+/**
+ * Instantiate {@link compiled} through the glue. The glue keeps the instance
+ * it calls into in its own module scope; resetting it first makes `initSync`
+ * build a new instance rather than return the old one.
+ */
+function instantiate(): InitOutput {
+  resetBindings();
+  const exports = initSync({ module: compiled });
+  if (!(exports.memory instanceof WebAssembly.Memory)) {
     throw new Argon2Error("internal", "the module does not export the expected ABI");
   }
   return exports;
-}
-
-const FUNCTION_EXPORTS = [
-  "alloc",
-  "dealloc",
-  "last_ptr",
-  "hash",
-  "verify",
-  "hash_with",
-  "verify_with",
-] as const;
-
-function isArgon2Exports(
-  exports: WebAssembly.Exports,
-): exports is WebAssembly.Exports & Argon2Exports {
-  return (
-    exports["memory"] instanceof WebAssembly.Memory &&
-    FUNCTION_EXPORTS.every((name) => typeof exports[name] === "function")
-  );
 }
 
 /**
@@ -267,10 +210,10 @@ function isArgon2Exports(
  * `undefined` only after a trap whose replacement could not be created; the
  * next call then tries again before doing anything else.
  */
-let instance: Argon2Exports | undefined = instantiate();
+let instance: InitOutput | undefined = instantiate();
 
 /** The instance to run on, creating one if a trap left none. */
-function current(): Argon2Exports {
+function current(): InitOutput {
   if (instance !== undefined) return instance;
   try {
     instance = instantiate();
@@ -281,40 +224,45 @@ function current(): Argon2Exports {
 }
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
+
+/** What a call into the module produced: its value, or why it refused. */
+type Outcome<Value> =
+  | { readonly refused: false; readonly value: Value }
+  | {
+      readonly refused: true;
+      /** The refusal, or `undefined` for a number the module should not throw. */
+      readonly refusal: Refusal | undefined;
+      readonly thrown: number;
+    };
+
+/** The numbers the module throws, as the {@link Refusal} each one names. */
+const REFUSALS: ReadonlyMap<number, Refusal> = new Map(
+  [Refusal.Invalid, Refusal.Unsupported, Refusal.Internal].map((refusal) => [refusal, refusal]),
+);
 
 /**
- * Copy two inputs into module memory, run `body` over their pointers, then wipe
- * and release the copies.
+ * Run one call into the module.
  *
- * Every call runs to completion on the calling thread and copies its result
- * out before returning, so two calls can never interleave inside the module.
+ * The glue copies the inputs into module memory, and the module releases them
+ * through an allocator that zeroes what it frees; results are copied out
+ * before the call returns. Every call runs to completion on the calling
+ * thread, so two calls can never interleave inside the module.
  *
- * The crate is built with `panic = "abort"`, so a failed allocation (a memory
- * cost the runtime cannot provide) traps. A trapped instance may have stopped
- * half-way through touching its heap, so it is never used again: the call
- * fails with `internal`, and the next call runs on a fresh instance of the
- * same compiled module.
+ * A refusal crosses the boundary as a thrown {@link Refusal} number and comes
+ * back as an {@link Outcome}. The crate is built with `panic = "abort"`, so a
+ * failed allocation (a memory cost the runtime cannot provide) traps instead.
+ * A trapped instance may have stopped half-way through touching its heap, so
+ * it is never used again: the call fails with `internal`, and the next call
+ * runs on a fresh instance of the same compiled module.
  */
-function call<Result>(
-  first: Uint8Array,
-  second: Uint8Array,
-  body: (wasm: Argon2Exports, firstPointer: number, secondPointer: number) => Result,
-): Result {
+function call<Value>(body: () => Value): Outcome<Value> {
   const wasm = current();
   try {
-    const firstPointer = wasm.alloc(first.length);
-    const secondPointer = wasm.alloc(second.length);
-    new Uint8Array(wasm.memory.buffer).set(first, firstPointer);
-    new Uint8Array(wasm.memory.buffer).set(second, secondPointer);
-    const result = body(wasm, firstPointer, secondPointer);
-    const memory = new Uint8Array(wasm.memory.buffer);
-    memory.fill(0, firstPointer, firstPointer + first.length);
-    memory.fill(0, secondPointer, secondPointer + second.length);
-    wasm.dealloc(firstPointer, first.length);
-    wasm.dealloc(secondPointer, second.length);
-    return result;
+    return { refused: false, value: body() };
   } catch (cause) {
+    if (typeof cause === "number") {
+      return { refused: true, refusal: REFUSALS.get(cause), thrown: cause };
+    }
     // Only a trap can leave the instance half-way through touching its heap.
     const reported = cause instanceof WebAssembly.RuntimeError ? retire(wasm, cause) : cause;
     throw new Argon2Error("internal", "the computation failed", { cause: reported });
@@ -329,7 +277,7 @@ function call<Result>(
  * replacement cannot be created there is no instance at all, rather than a
  * trapped or a wiped one, and the next call tries again.
  */
-function retire(trapped: Argon2Exports, cause: unknown): unknown {
+function retire(trapped: InitOutput, cause: unknown): unknown {
   instance = undefined;
   new Uint8Array(trapped.memory.buffer).fill(0);
   try {
@@ -338,12 +286,6 @@ function retire(trapped: Argon2Exports, cause: unknown): unknown {
     return new AggregateError([cause, replacementCause], "the trapped instance was not replaced");
   }
   return cause;
-}
-
-/** Read the PHC string the last hash call left in module memory. */
-function readResult(wasm: Argon2Exports, length: number): string {
-  const start = wasm.last_ptr();
-  return decoder.decode(new Uint8Array(wasm.memory.buffer).slice(start, start + length));
 }
 
 /**
@@ -456,26 +398,15 @@ export function hash(password: string | Uint8Array, options: HashOptions = {}): 
   const [bytes, owned] = passwordBytes(password, maxPasswordBytes(options.maxPasswordBytes));
 
   try {
-    const result = call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
-      const length = wasm.hash_with(
-        passwordPtr,
-        bytes.length,
-        saltPtr,
-        salt.length,
-        VARIANT_IDS[variant],
-        memoryKiB,
-        iterations,
-        parallelism,
-        hashLength,
-      );
-      return length < 0 ? length : readResult(wasm, length);
-    });
-    if (typeof result === "string") return result;
+    const outcome = call(() =>
+      wasmHash(bytes, salt, VARIANT_IDS[variant], memoryKiB, iterations, parallelism, hashLength),
+    );
+    if (!outcome.refused) return outcome.value;
     // The arguments were checked above, so the module refusing them means
     // this wrapper and the module disagree about what is valid.
     throw new Argon2Error(
-      result === -3 ? "internal" : "invalid-parameters",
-      `the module refused to hash (hash_with returned ${result})`,
+      outcome.refusal === Refusal.Internal ? "internal" : "invalid-parameters",
+      `the module refused to hash (refusal ${outcome.thrown})`,
     );
   } finally {
     if (owned) bytes.fill(0);
@@ -543,39 +474,27 @@ function verifyWithin(
   limits: VerifyLimits,
 ): boolean {
   const [bytes, owned] = passwordBytes(password, limits.maxPasswordBytes);
-  const storedBytes = encoder.encode(stored);
 
-  let outcome: number;
+  let outcome: Outcome<boolean>;
   try {
-    outcome = call(bytes, storedBytes, (wasm, passwordPtr, storedPtr) =>
-      wasm.verify_with(
-        passwordPtr,
-        bytes.length,
-        storedPtr,
-        storedBytes.length,
-        limits.maxMemoryKiB,
-        limits.maxIterations,
-        limits.maxParallelism,
-      ),
+    outcome = call(() =>
+      wasmVerify(bytes, stored, limits.maxMemoryKiB, limits.maxIterations, limits.maxParallelism),
     );
   } finally {
     if (owned) bytes.fill(0);
   }
 
-  switch (outcome) {
-    case 1:
-      return true;
-    case 0:
-      return false;
-    case -1:
+  if (!outcome.refused) return outcome.value;
+  switch (outcome.refusal) {
+    case Refusal.Invalid:
       throw new Argon2Error("malformed-hash", "the stored value is not a PHC string");
-    case -2:
+    case Refusal.Unsupported:
       throw new Argon2Error(
         "unsupported-hash",
         "the stored value is not an argon2 hash within the allowed limits",
       );
     default:
-      throw new Argon2Error("internal", `verify_with returned ${outcome}`);
+      throw new Argon2Error("internal", `the module refused to verify (refusal ${outcome.thrown})`);
   }
 }
 
@@ -594,20 +513,11 @@ export async function hashPassword(password: string): Promise<string> {
   const [bytes] = passwordBytes(password, DEFAULT_MAX_PASSWORD_BYTES);
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
   try {
-    const result = call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
-      const length = wasm.hash(
-        passwordPtr,
-        bytes.length,
-        saltPtr,
-        salt.length,
-        MEMORY_KIB,
-        ITERATIONS,
-        PARALLELISM,
-      );
-      return length < 0 ? length : readResult(wasm, length);
-    });
-    if (typeof result === "string") return result;
-    throw new Argon2Error("internal", `the module refused to hash (hash returned ${result})`);
+    const outcome = call(() =>
+      wasmHash(bytes, salt, VARIANT_IDS.argon2id, MEMORY_KIB, ITERATIONS, PARALLELISM, HASH_BYTES),
+    );
+    if (!outcome.refused) return outcome.value;
+    throw new Argon2Error("internal", `the module refused to hash (refusal ${outcome.thrown})`);
   } finally {
     bytes.fill(0);
   }
