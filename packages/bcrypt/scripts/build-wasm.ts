@@ -1,0 +1,168 @@
+/**
+ * @copyright Thomas Foster
+ *
+ * Compiles `src/lib.rs` to `wasm32-unknown-unknown`, generates the
+ * wasm-bindgen glue for it, and emits two files, neither committed:
+ *
+ * - `src/wasm.generated.ts`, the optimised module as a base64 string constant
+ *   (`docs/ARCHITECTURE.md`, constraint 1);
+ * - `src/bindings.generated.js` (with its `.d.ts`), the glue from
+ *   `wasm-bindgen --target web`, which `src/index.ts` instantiates with
+ *   `initSync` at module scope.
+ *
+ * @module scripts/build-wasm
+ */
+
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+const repoRoot = join(pkgRoot, "..", "..");
+const target = "wasm32-unknown-unknown";
+const release = join(pkgRoot, "target", target, "release");
+const artifact = join(release, "thomasfosterau_bcrypt.wasm");
+const bindgenOut = join(pkgRoot, "target", "bindgen");
+const glueWasm = join(bindgenOut, "bcrypt_bg.wasm");
+const optimised = join(bindgenOut, "bcrypt_bg.opt.wasm");
+const src = join(pkgRoot, "src");
+
+const run = (command: string, args: readonly string[]): void => {
+  execFileSync(command, args, { cwd: pkgRoot, stdio: "inherit" });
+};
+
+// `--locked`: the bytes published to npm are built from the dependency
+// versions reviewed in Cargo.lock, never a silent re-resolution.
+run("cargo", ["build", "--release", "--locked", "--target", target]);
+
+/**
+ * The `wasm-bindgen` CLI must be the exact version of the `wasm-bindgen` crate
+ * in Cargo.lock, or generation fails on a schema mismatch. It is installed
+ * once per version under the repository's `target/` (which CI caches), so no
+ * global install is needed and two versions never collide.
+ */
+function wasmBindgen(): string {
+  const metadata: unknown = JSON.parse(
+    execFileSync("cargo", ["metadata", "--format-version", "1", "--locked"], {
+      cwd: pkgRoot,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024 * 1024,
+    }),
+  );
+  const packages =
+    typeof metadata === "object" && metadata !== null && "packages" in metadata
+      ? metadata.packages
+      : undefined;
+  const version = Array.isArray(packages)
+    ? packages
+        .map((entry: unknown) =>
+          typeof entry === "object" && entry !== null && "name" in entry && "version" in entry
+            ? { name: entry.name, version: entry.version }
+            : undefined,
+        )
+        .find((entry) => entry?.name === "wasm-bindgen")?.version
+    : undefined;
+  if (typeof version !== "string") throw new Error("build-wasm: no wasm-bindgen in Cargo.lock");
+
+  const root = join(repoRoot, "target", `wasm-bindgen-cli-${version}`);
+  const binary = join(root, "bin", "wasm-bindgen");
+  if (!existsSync(binary)) {
+    console.log(`build-wasm: installing wasm-bindgen-cli ${version} into ${root}`);
+    run("cargo", [
+      "install",
+      "wasm-bindgen-cli",
+      "--version",
+      `=${version}`,
+      "--locked",
+      "--root",
+      root,
+    ]);
+  }
+  return binary;
+}
+
+// `--omit-default-module-path`: the glue's async `init()` would otherwise
+// default to fetching `bcrypt_bg.wasm` from `new URL(…, import.meta.url)`,
+// which bundlers treat as an asset reference. Only `initSync` is used.
+run(wasmBindgen(), [
+  "--target",
+  "web",
+  "--omit-default-module-path",
+  "--out-dir",
+  bindgenOut,
+  "--out-name",
+  "bcrypt",
+  artifact,
+]);
+
+// `wasm-opt -O3` after wasm-bindgen trims the module, so less to decode and
+// compile at Worker startup. The features listed are the ones Rust's wasm32
+// target emits by default, plus reference types for wasm-bindgen's externref
+// table, so the pass adds none; SIMD (`+simd128`) stays off, as in argon2.
+run(join(pkgRoot, "node_modules", ".bin", "wasm-opt"), [
+  "-O3",
+  "--strip-debug",
+  "--strip-producers",
+  "--enable-bulk-memory",
+  "--enable-mutable-globals",
+  "--enable-nontrapping-float-to-int",
+  "--enable-sign-ext",
+  "--enable-reference-types",
+  "--enable-multivalue",
+  glueWasm,
+  "-o",
+  optimised,
+]);
+
+/**
+ * The glue as generated, plus `__reset`, which forgets the current instance so
+ * the next `initSync` builds a fresh one from the same compiled module. The
+ * glue keeps its instance in a module-scope `wasm` and returns early from
+ * `initSync` while it is set; a trapped instance must never be used again.
+ * `initSync` clears the glue's cached views of the old memory itself.
+ */
+function glue(): string {
+  const generated = readFileSync(join(bindgenOut, "bcrypt.js"), "utf8");
+  for (const marker of [
+    "let wasmModule, wasmInstance, wasm;",
+    "if (wasm !== undefined) return wasm;",
+  ]) {
+    if (!generated.includes(marker)) {
+      throw new Error(`build-wasm: the wasm-bindgen glue no longer contains \`${marker}\``);
+    }
+  }
+  return `// @generated by scripts/build-wasm.ts (wasm-bindgen --target web) — do not edit, do not commit.
+/* eslint-disable */
+${generated}
+/** Forget the current instance; the next \`initSync\` creates a fresh one. */
+export function __reset() {
+  wasm = undefined;
+  wasmInstance = undefined;
+}
+`;
+}
+
+const types = `// @generated by scripts/build-wasm.ts (wasm-bindgen --target web) — do not edit, do not commit.
+${readFileSync(join(bindgenOut, "bcrypt.d.ts"), "utf8")}
+/** Forget the current instance; the next \`initSync\` creates a fresh one. */
+export function __reset(): void;
+`;
+
+const bytes = readFileSync(optimised);
+mkdirSync(src, { recursive: true });
+writeFileSync(join(src, "bindings.generated.js"), glue());
+writeFileSync(join(src, "bindings.generated.d.ts"), types);
+writeFileSync(
+  join(src, "wasm.generated.ts"),
+  `// @generated by scripts/build-wasm.ts from src/lib.rs — do not edit, do not commit.
+/* eslint-disable */
+/** bcrypt compiled to \`${target}\` (${bytes.length} bytes), base64-encoded. */
+export const WASM_BASE64 =
+  "${bytes.toString("base64")}";
+`,
+);
+
+console.log(
+  `build-wasm: ${bytes.length} bytes -> src/wasm.generated.ts, glue -> src/bindings.generated.js`,
+);

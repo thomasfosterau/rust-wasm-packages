@@ -6,6 +6,7 @@ packages are published from this monorepo:
 
 - `@thomasfosterau/argon2` (`packages/argon2`)
 - `@thomasfosterau/scrypt` (`packages/scrypt`)
+- `@thomasfosterau/bcrypt` (`packages/bcrypt`)
 
 ## One-time repository setup (required)
 
@@ -23,7 +24,7 @@ outside the repo:
    so no version PR is opened.
 
 2. **Configure a trusted publisher for each package on npmjs.com.**
-   On each package (`@thomasfosterau/argon2`, `@thomasfosterau/scrypt`), go to _Settings → Trusted Publisher_ and add a
+   On each package (`@thomasfosterau/argon2`, `@thomasfosterau/scrypt`, `@thomasfosterau/bcrypt`), go to _Settings → Trusted Publisher_ and add a
    GitHub Actions publisher:
    - Organization or user: `thomasfosterau`
    - Repository: `rust-wasm-packages`
@@ -42,7 +43,7 @@ outside the repo:
    > rustup target add wasm32-unknown-unknown
    > vp install
    > vp run -r build
-   > ls -la packages/<name>/dist/index.js   # ~100 kB, not ~5 kB — see below
+   > ls -la packages/<name>/dist/index.js   # ~100 kB (bcrypt ~45 kB), not ~5 kB — see below
    > # 2. `pnpm publish`, NOT `npm publish`: this is a pnpm workspace declared in
    > #    pnpm-workspace.yaml, and npm's `-w` flag only reads a `workspaces`
    > #    field in package.json, so `npm publish -w <name>` fails outright here.

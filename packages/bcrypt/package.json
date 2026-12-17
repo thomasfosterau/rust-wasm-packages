@@ -1,0 +1,60 @@
+{
+  "name": "@thomasfosterau/bcrypt",
+  "version": "0.0.0",
+  "description": "bcrypt password verification for edge runtimes (Cloudflare Workers, Deno, browsers), for importing users from older systems — compiled from Rust to WebAssembly, synchronous and dependency-free.",
+  "keywords": [
+    "bcrypt",
+    "cloudflare-workers",
+    "crypto",
+    "edge",
+    "password",
+    "password-hashing",
+    "rust",
+    "wasm",
+    "webassembly"
+  ],
+  "homepage": "https://github.com/thomasfosterau/rust-wasm-packages/tree/trunk/packages/bcrypt#readme",
+  "bugs": {
+    "url": "https://github.com/thomasfosterau/rust-wasm-packages/issues"
+  },
+  "license": "MIT",
+  "author": "Thomas Foster <me@thomasfoster.au>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thomasfosterau/rust-wasm-packages.git",
+    "directory": "packages/bcrypt"
+  },
+  "files": [
+    "dist",
+    "src/lib.rs",
+    "Cargo.toml",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "clean": "rm -rf dist target src/wasm.generated.ts"
+  },
+  "devDependencies": {
+    "bcryptjs": "catalog:",
+    "binaryen": "catalog:",
+    "fast-check": "catalog:"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  }
+}

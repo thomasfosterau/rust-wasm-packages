@@ -1,0 +1,8 @@
+# Cargo build output and the wasm it produces.
+target/
+# Generated from src/lib.rs by scripts/build-wasm.ts — never committed, so the
+# artifact and its glue cannot drift from the Rust source.
+src/*.generated.ts
+src/*.generated.js
+src/*.generated.d.ts
+.vitest/
