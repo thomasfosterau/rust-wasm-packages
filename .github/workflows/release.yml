@@ -31,7 +31,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
           version-file: pnpm-workspace.yaml
           node-version: lts
@@ -40,7 +40,7 @@ jobs:
             args: ["--frozen-lockfile", "--ignore-scripts"]
       - name: Select mode
         id: mode
-        uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        uses: changesets/action/select-mode@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
 
   version:
     name: Version packages
@@ -64,7 +64,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
           cache: false
           run-install: false
@@ -75,7 +75,7 @@ jobs:
 
       - name: Create or update the version PR
         id: version
-        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        uses: changesets/action/version@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
           script: vp run version
           commit-message: "chore: version packages"
@@ -126,7 +126,7 @@ jobs:
       - name: Setup Rust with the wasm32 target
         run: rustup target add wasm32-unknown-unknown
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
           version-file: pnpm-workspace.yaml
           node-version: lts
@@ -197,7 +197,7 @@ jobs:
             pnpm-workspace.yaml
           sparse-checkout-cone-mode: false
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
           version-file: pnpm-workspace.yaml
           node-version: lts
@@ -263,7 +263,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
           version-file: pnpm-workspace.yaml
           node-version: lts
