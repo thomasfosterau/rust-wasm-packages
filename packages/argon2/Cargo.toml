@@ -20,6 +20,9 @@ argon2 = { version = "0.6", default-features = false, features = [
   "password-hash",
   "zeroize",
 ] }
+# Not used directly: enables `zeroize` on the Blake2b hasher argon2 uses, so
+# its buffer, which holds password bytes while H0 is absorbed, is wiped on drop.
+blake2 = { version = "0.11", default-features = false, features = ["zeroize"] }
 
 [profile.release]
 opt-level = 3
