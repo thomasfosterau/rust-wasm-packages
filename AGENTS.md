@@ -40,7 +40,7 @@ Mirror `packages/argon2`: a `Cargo.toml` (with `publish = false` — the crate g
 
 ## CI
 
-`.github/workflows/ci.yml` is the only CI workflow. It runs `vp run ci` on Node's LTS line, and `vp run ci:node` (build and tests, which are what depend on Node) on the current line, so format, lint and type checks run once. A new gate belongs in the `ci` task in the root `vite.config.ts` (or in a package task it runs), not in a workflow step, so that local and CI stay the same thing. Each line is its own check — `ci (node lts)` and `ci (node latest)` — and those are the names a ruleset requires; there is no aggregate job.
+`.github/workflows/ci.yml` is the only CI workflow. It runs `vp run ci` on Node's LTS line, and `vp run ci:node` (build and tests, which are what depend on Node) on the current line, so format, lint and type checks run once. A new gate belongs in the `ci` task in the root `vite.config.ts` (or in a package task it runs), not in a workflow step, so that local and CI stay the same thing. Each line is its own job (`node lts` and `node latest`); a final `ci` job needs both and is the one check a ruleset requires.
 
 ## Releasing
 
