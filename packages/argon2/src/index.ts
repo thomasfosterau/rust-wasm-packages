@@ -268,6 +268,57 @@ function current(): InitOutput {
   return instance;
 }
 
+/**
+ * Twice the default profile's memory cost: a module whose memory has grown
+ * past this is released after the call that grew it.
+ */
+const DEFAULT_HIGH_WATER_MARK_KIB = 2 * MEMORY_KIB;
+
+/** The current high-water mark, in bytes of module memory. */
+let highWaterMarkBytes = DEFAULT_HIGH_WATER_MARK_KIB * 1024;
+
+/**
+ * Set how far the module's memory may grow before it is given back.
+ *
+ * WebAssembly memory cannot shrink, so a module that once hashed at 64 MiB
+ * keeps 64 MiB. After any call that leaves the memory larger than `kib`, the
+ * instance is dropped and its memory wiped, and the next call runs on a fresh,
+ * small instance. That costs the next call one instantiation of the already
+ * compiled module (see `docs/argon2.md`). The check runs after the result has
+ * been copied out, so it never changes what a call returns.
+ *
+ * Defaults to 38912 KiB, twice the default profile, so the default profile
+ * never releases. `undefined` restores the default; `Infinity` never releases.
+ *
+ * @throws {Argon2Error} `invalid-parameters` unless `kib` is a positive
+ * integer, `Infinity` or `undefined`.
+ */
+export function setMemoryHighWaterMark(kib: number | undefined): void {
+  if (kib === Number.POSITIVE_INFINITY) {
+    highWaterMarkBytes = kib;
+    return;
+  }
+  highWaterMarkBytes =
+    integer("kib", kib ?? DEFAULT_HIGH_WATER_MARK_KIB, 1, Number.MAX_SAFE_INTEGER) * 1024;
+}
+
+/**
+ * Give the module's memory back now: drop the instance and wipe its memory.
+ * The next call instantiates a fresh one. Safe to call at any time; between
+ * calls there is nothing in the memory to lose.
+ */
+export function release(): void {
+  if (instance === undefined) return;
+  const released = instance;
+  instance = undefined;
+  new Uint8Array(released.memory.buffer).fill(0);
+}
+
+/** Release `wasm` if it is still the live instance and has grown too large. */
+function releaseIfGrown(wasm: InitOutput): void {
+  if (instance === wasm && wasm.memory.buffer.byteLength > highWaterMarkBytes) release();
+}
+
 const encoder = new TextEncoder();
 
 /** What a call into the module produced: its value, or why it refused. */
@@ -299,6 +350,9 @@ const REFUSALS: ReadonlyMap<number, Refusal> = new Map(
  * A trapped instance may have stopped half-way through touching its heap, so
  * it is never used again: the call fails with `internal`, and the next call
  * runs on a fresh instance of the same compiled module.
+ *
+ * Afterwards, an instance whose memory has grown past the high-water mark is
+ * released ({@link setMemoryHighWaterMark}).
  */
 function call<Value>(body: () => Value): Outcome<Value> {
   const wasm = current();
@@ -311,6 +365,8 @@ function call<Value>(body: () => Value): Outcome<Value> {
     // Only a trap can leave the instance half-way through touching its heap.
     const reported = cause instanceof WebAssembly.RuntimeError ? retire(wasm, cause) : cause;
     throw new Argon2Error("internal", "the computation failed", { cause: reported });
+  } finally {
+    releaseIfGrown(wasm);
   }
 }
 
