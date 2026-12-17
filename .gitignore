@@ -44,3 +44,6 @@ npm-debug.log*
 
 # Claude Code agent worktrees (transient)
 .claude/worktrees/
+
+# The Release workflow's packed tarballs (vp run release:pack).
+/release/

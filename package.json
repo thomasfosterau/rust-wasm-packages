@@ -17,8 +17,7 @@
     "build": "vp run -r build",
     "clean": "vp run -r clean",
     "changeset": "changeset",
-    "version": "changeset version && vp fmt",
-    "release": "vp run -r build && changeset publish"
+    "version": "changeset version && vp fmt"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:",
