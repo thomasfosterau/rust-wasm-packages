@@ -33,6 +33,65 @@ use argon2::password_hash::{self, PasswordHasher};
 use argon2::PasswordHash;
 use argon2::{Algorithm, Argon2, Params, Version};
 use core::slice;
+use std::alloc::{GlobalAlloc, Layout, System};
+
+/// The system allocator, but every allocation is overwritten with zeros when
+/// it is released.
+///
+/// argon2 frees its working memory without wiping it (its `zeroize` feature
+/// covers H0 and the final block, not the memory blocks), and the first blocks
+/// of each lane are enough to recompute the digest without the password. The
+/// module's memory lives as long as the isolate, so anything freed unwiped
+/// stays readable until a later allocation happens to reuse it.
+struct WipingAllocator;
+
+// SAFETY: every method forwards to `System` with the same arguments; `dealloc`
+// only writes inside the block it is about to release.
+unsafe impl GlobalAlloc for WipingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        System.alloc(layout)
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        System.alloc_zeroed(layout)
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        core::ptr::write_bytes(ptr, 0, layout.size());
+        // Makes the zeros observable, so the writes before a free are kept.
+        core::hint::black_box(ptr);
+        System.dealloc(ptr, layout);
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: WipingAllocator = WipingAllocator;
+
+/// How much of the shadow stack below an entry point [`bleach_stack`] wipes:
+/// well past the deepest frame argon2 and Blake2b use, and a small fraction of
+/// the 1 MiB stack.
+const STACK_BLEACH_BYTES: usize = 64 * 1024;
+
+/// Overwrite the stack below the caller with zeros.
+///
+/// On `wasm32-unknown-unknown` the stack frames of the functions an entry point
+/// called (argon2's H0, the Blake2b state that absorbed the password) live in
+/// linear memory and are not cleared when they return. Called by each entry
+/// point after its work (see [`bleached`]), this frame lies over theirs.
+#[inline(never)]
+fn bleach_stack() {
+    let mut scratch = [0u8; STACK_BLEACH_BYTES];
+    // SAFETY: writes exactly the bytes of `scratch`.
+    unsafe { core::ptr::write_bytes(scratch.as_mut_ptr(), 0, STACK_BLEACH_BYTES) };
+    core::hint::black_box(&mut scratch);
+}
+
+/// Run an entry point's work, then [`bleach_stack`].
+fn bleached(work: impl FnOnce() -> i32) -> i32 {
+    let result = work();
+    bleach_stack();
+    result
+}
 
 /// Reserve `len` bytes of linear memory and hand the caller the pointer.
 ///
@@ -119,28 +178,30 @@ pub unsafe extern "C" fn hash(
     t_cost: u32,
     p_cost: u32,
 ) -> i32 {
-    let password = slice::from_raw_parts(password_ptr, password_len);
-    let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
+    bleached(|| {
+        let password = slice::from_raw_parts(password_ptr, password_len);
+        let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
 
-    let Some(argon2) = build(m_cost, t_cost, p_cost) else {
-        return -1;
-    };
-    // `Salt` enforces the PHC length bounds, so an out-of-range salt is
-    // rejected here rather than producing an unparseable hash.
-    let Ok(salt) = Salt::new(salt_bytes) else {
-        return -1;
-    };
-    let Ok(phc) = argon2
-        .hash_password_with_salt(password, &salt)
-        .map_err(trap_if_out_of_memory)
-    else {
-        return -1;
-    };
+        let Some(argon2) = build(m_cost, t_cost, p_cost) else {
+            return -1;
+        };
+        // `Salt` enforces the PHC length bounds, so an out-of-range salt is
+        // rejected here rather than producing an unparseable hash.
+        let Ok(salt) = Salt::new(salt_bytes) else {
+            return -1;
+        };
+        let Ok(phc) = argon2
+            .hash_password_with_salt(password, &salt)
+            .map_err(trap_if_out_of_memory)
+        else {
+            return -1;
+        };
 
-    let bytes = phc.to_string().into_bytes();
-    let len = bytes.len() as i32;
-    LAST = Some(bytes);
-    len
+        let bytes = phc.to_string().into_bytes();
+        let len = bytes.len() as i32;
+        LAST = Some(bytes);
+        len
+    })
 }
 
 /// Verify `password` against a stored PHC string.
@@ -158,23 +219,25 @@ pub unsafe extern "C" fn verify(
     stored_ptr: *const u8,
     stored_len: usize,
 ) -> i32 {
-    // Cost parameters come from the stored hash, not from the caller, so a hash
-    // written at older parameters keeps verifying after a cost bump. Going
-    // through `verify_with` reads a versionless hash as 0x10, as the encoding
-    // means; every refusal keeps this function's `-1`.
-    match verify_with(
-        password_ptr,
-        password_len,
-        stored_ptr,
-        stored_len,
-        u32::MAX,
-        u32::MAX,
-        u32::MAX,
-    ) {
-        1 => 1,
-        0 => 0,
-        _ => -1,
-    }
+    bleached(|| {
+        // Cost parameters come from the stored hash, not from the caller, so a hash
+        // written at older parameters keeps verifying after a cost bump. Going
+        // through `verify_with` reads a versionless hash as 0x10, as the encoding
+        // means; every refusal keeps this function's `-1`.
+        match verify_with(
+            password_ptr,
+            password_len,
+            stored_ptr,
+            stored_len,
+            u32::MAX,
+            u32::MAX,
+            u32::MAX,
+        ) {
+            1 => 1,
+            0 => 0,
+            _ => -1,
+        }
+    })
 }
 
 /// `hash_with`: the parameters are not valid for argon2.
@@ -221,30 +284,32 @@ pub unsafe extern "C" fn hash_with(
     p_cost: u32,
     output_len: usize,
 ) -> i32 {
-    let password = slice::from_raw_parts(password_ptr, password_len);
-    let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
+    bleached(|| {
+        let password = slice::from_raw_parts(password_ptr, password_len);
+        let salt_bytes = slice::from_raw_parts(salt_ptr, salt_len);
 
-    let Some(algorithm) = algorithm(algorithm_id) else {
-        return ERR_INVALID;
-    };
-    let Ok(params) = Params::new(m_cost, t_cost, p_cost, Some(output_len)) else {
-        return ERR_INVALID;
-    };
-    let Ok(salt) = Salt::new(salt_bytes) else {
-        return ERR_UNSUPPORTED;
-    };
-    let argon2 = Argon2::new(algorithm, Version::V0x13, params);
-    let Ok(phc) = argon2
-        .hash_password_with_salt(password, &salt)
-        .map_err(trap_if_out_of_memory)
-    else {
-        return ERR_INTERNAL;
-    };
+        let Some(algorithm) = algorithm(algorithm_id) else {
+            return ERR_INVALID;
+        };
+        let Ok(params) = Params::new(m_cost, t_cost, p_cost, Some(output_len)) else {
+            return ERR_INVALID;
+        };
+        let Ok(salt) = Salt::new(salt_bytes) else {
+            return ERR_UNSUPPORTED;
+        };
+        let argon2 = Argon2::new(algorithm, Version::V0x13, params);
+        let Ok(phc) = argon2
+            .hash_password_with_salt(password, &salt)
+            .map_err(trap_if_out_of_memory)
+        else {
+            return ERR_INTERNAL;
+        };
 
-    let bytes = phc.to_string().into_bytes();
-    let len = bytes.len() as i32;
-    LAST = Some(bytes);
-    len
+        let bytes = phc.to_string().into_bytes();
+        let len = bytes.len() as i32;
+        LAST = Some(bytes);
+        len
+    })
 }
 
 /// Verify `password` against a stored PHC string, refusing hashes whose cost
@@ -270,55 +335,59 @@ pub unsafe extern "C" fn verify_with(
     max_t_cost: u32,
     max_p_cost: u32,
 ) -> i32 {
-    let password = slice::from_raw_parts(password_ptr, password_len);
-    let stored = slice::from_raw_parts(stored_ptr, stored_len);
+    bleached(|| {
+        let password = slice::from_raw_parts(password_ptr, password_len);
+        let stored = slice::from_raw_parts(stored_ptr, stored_len);
 
-    let Ok(stored) = core::str::from_utf8(stored) else {
-        return ERR_INVALID;
-    };
-    let parsed = match PasswordHash::new(stored) {
-        Ok(parsed) => parsed,
-        // A well-formed PHC string whose salt is shorter than argon2 allows:
-        // the parser now refuses it, but it is an unsupported argon2 hash, as
-        // it was when argon2 itself rejected the salt.
-        Err(phc::Error::SaltTooShort) => return ERR_UNSUPPORTED,
-        Err(_) => return ERR_INVALID,
-    };
-    let (Some(salt), Some(expected)) = (parsed.salt, parsed.hash) else {
-        return ERR_INVALID;
-    };
+        let Ok(stored) = core::str::from_utf8(stored) else {
+            return ERR_INVALID;
+        };
+        let parsed = match PasswordHash::new(stored) {
+            Ok(parsed) => parsed,
+            // A well-formed PHC string whose salt is shorter than argon2 allows:
+            // the parser now refuses it, but it is an unsupported argon2 hash, as
+            // it was when argon2 itself rejected the salt.
+            Err(phc::Error::SaltTooShort) => return ERR_UNSUPPORTED,
+            Err(_) => return ERR_INVALID,
+        };
+        let (Some(salt), Some(expected)) = (parsed.salt, parsed.hash) else {
+            return ERR_INVALID;
+        };
 
-    let Ok(algorithm) = Algorithm::try_from(parsed.algorithm.as_str()) else {
-        return ERR_UNSUPPORTED;
-    };
-    let version = match parsed.version {
-        Some(version) => match Version::try_from(version) {
-            Ok(version) => version,
-            Err(_) => return ERR_UNSUPPORTED,
-        },
-        // The argon2 encoding leaves the version out only for 0x10, the
-        // version that predates the field.
-        None => Version::V0x10,
-    };
-    let Ok(params) = Params::try_from(&parsed) else {
-        return ERR_UNSUPPORTED;
-    };
-    if params.m_cost() > max_m_cost || params.t_cost() > max_t_cost || params.p_cost() > max_p_cost
-    {
-        return ERR_UNSUPPORTED;
-    }
+        let Ok(algorithm) = Algorithm::try_from(parsed.algorithm.as_str()) else {
+            return ERR_UNSUPPORTED;
+        };
+        let version = match parsed.version {
+            Some(version) => match Version::try_from(version) {
+                Ok(version) => version,
+                Err(_) => return ERR_UNSUPPORTED,
+            },
+            // The argon2 encoding leaves the version out only for 0x10, the
+            // version that predates the field.
+            None => Version::V0x10,
+        };
+        let Ok(params) = Params::try_from(&parsed) else {
+            return ERR_UNSUPPORTED;
+        };
+        if params.m_cost() > max_m_cost
+            || params.t_cost() > max_t_cost
+            || params.p_cost() > max_p_cost
+        {
+            return ERR_UNSUPPORTED;
+        }
 
-    // Hashed and compared here rather than through `verify_password`, which
-    // ignores this `Argon2`'s version and reads a versionless hash as 0x13.
-    // `Output`'s equality is constant-time.
-    match Argon2::new(algorithm, version, params)
-        .hash_password_with_salt(password, &salt)
-        .map_err(trap_if_out_of_memory)
-    {
-        Ok(computed) => i32::from(computed.hash == Some(expected)),
-        Err(password_hash::Error::Crypto) => ERR_INTERNAL,
-        // What is left is the algorithm rejecting its input (a salt shorter
-        // than argon2 allows, say): the stored value's fault, not ours.
-        Err(_) => ERR_UNSUPPORTED,
-    }
+        // Hashed and compared here rather than through `verify_password`, which
+        // ignores this `Argon2`'s version and reads a versionless hash as 0x13.
+        // `Output`'s equality is constant-time.
+        match Argon2::new(algorithm, version, params)
+            .hash_password_with_salt(password, &salt)
+            .map_err(trap_if_out_of_memory)
+        {
+            Ok(computed) => i32::from(computed.hash == Some(expected)),
+            Err(password_hash::Error::Crypto) => ERR_INTERNAL,
+            // What is left is the algorithm rejecting its input (a salt shorter
+            // than argon2 allows, say): the stored value's fault, not ours.
+            Err(_) => ERR_UNSUPPORTED,
+        }
+    })
 }
