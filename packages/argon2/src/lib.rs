@@ -29,7 +29,7 @@
 use argon2::PasswordHash;
 use argon2::password_hash::phc::{self, Salt};
 use argon2::password_hash::{self, PasswordHasher};
-use argon2::{Algorithm, Argon2, Params, Version};
+use argon2::{Algorithm, Argon2, AssociatedData, Params, ParamsBuilder, Version};
 use std::alloc::{GlobalAlloc, Layout, System};
 use wasm_bindgen::prelude::wasm_bindgen;
 
@@ -150,18 +150,66 @@ fn algorithm(id: u32) -> Option<Algorithm> {
     }
 }
 
-/// Hash `password` with `salt` into a PHC string
-/// (`$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>`), choosing the variant, the
-/// cost parameters and the digest length.
+/// The argon2 context for one call: the variant, the costs, the associated
+/// data `X` and the secret `K` (RFC 9106 §3.1). An empty secret or associated
+/// data is the same as none.
 ///
 /// # Errors
-/// [`Refusal::Invalid`] when the variant, costs or digest length are not valid
-/// argon2 parameters, [`Refusal::Unsupported`] when the salt cannot be encoded,
-/// and [`Refusal::Internal`] when hashing itself fails.
+/// [`Refusal::Invalid`] when any of them is not a valid argon2 input.
+fn context<'key>(
+    secret: &'key [u8],
+    data: &[u8],
+    variant: u32,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+    output_len: usize,
+) -> Result<Argon2<'key>, Refusal> {
+    let algorithm = algorithm(variant).ok_or(Refusal::Invalid)?;
+    let params = ParamsBuilder::new()
+        .m_cost(m_cost)
+        .t_cost(t_cost)
+        .p_cost(p_cost)
+        .output_len(output_len)
+        .data(AssociatedData::new(data).map_err(|_| Refusal::Invalid)?)
+        .build()
+        .map_err(|_| Refusal::Invalid)?;
+    keyed(secret, algorithm, Version::V0x13, params)
+}
+
+/// `Argon2::new_with_secret`, or `Argon2::new` for an empty secret.
+fn keyed(
+    secret: &[u8],
+    algorithm: Algorithm,
+    version: Version,
+    params: Params,
+) -> Result<Argon2<'_>, Refusal> {
+    if secret.is_empty() {
+        return Ok(Argon2::new(algorithm, version, params));
+    }
+    Argon2::new_with_secret(secret, algorithm, version, params).map_err(|_| Refusal::Invalid)
+}
+
+/// Hash `password` with `salt` into a PHC string
+/// (`$argon2id$v=19$m=…,t=…,p=…[,data=…]$<salt>$<hash>`), choosing the
+/// variant, the cost parameters, the digest length, and optionally a secret
+/// `K` (never encoded) and associated data `X` (encoded as `data=`).
+///
+/// # Errors
+/// [`Refusal::Invalid`] when the variant, costs, digest length, secret or
+/// associated data are not valid argon2 inputs, [`Refusal::Unsupported`] when
+/// the salt cannot be encoded, and [`Refusal::Internal`] when hashing itself
+/// fails.
 #[wasm_bindgen]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat arguments cross the wasm-bindgen boundary without a JS object"
+)]
 pub fn hash(
     password: &[u8],
     salt: &[u8],
+    secret: &[u8],
+    data: &[u8],
     variant: u32,
     m_cost: u32,
     t_cost: u32,
@@ -169,13 +217,11 @@ pub fn hash(
     output_len: usize,
 ) -> Result<String, Refusal> {
     bleached(|| {
-        let algorithm = algorithm(variant).ok_or(Refusal::Invalid)?;
-        let params =
-            Params::new(m_cost, t_cost, p_cost, Some(output_len)).map_err(|_| Refusal::Invalid)?;
+        let argon2 = context(secret, data, variant, m_cost, t_cost, p_cost, output_len)?;
         // `Salt` enforces the PHC length bounds, so an out-of-range salt is
         // rejected here rather than producing an unparseable hash.
         let salt = Salt::new(salt).map_err(|_| Refusal::Unsupported)?;
-        Argon2::new(algorithm, Version::V0x13, params)
+        argon2
             .hash_password_with_salt(password, &salt)
             .map_err(trap_if_out_of_memory)
             .map(|phc| phc.to_string())
@@ -183,8 +229,44 @@ pub fn hash(
     })
 }
 
-/// Verify `password` against a stored PHC string, refusing hashes whose cost
-/// parameters exceed the caller's limits.
+/// Derive `output_len` raw bytes from `password` and `salt`: the argon2 tag
+/// itself, for key derivation, with the same inputs as [`hash`].
+///
+/// # Errors
+/// [`Refusal::Invalid`] when any input is not valid for argon2 (a salt under
+/// 8 bytes, say).
+#[wasm_bindgen]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "flat arguments cross the wasm-bindgen boundary without a JS object"
+)]
+pub fn derive(
+    password: &[u8],
+    salt: &[u8],
+    secret: &[u8],
+    data: &[u8],
+    variant: u32,
+    m_cost: u32,
+    t_cost: u32,
+    p_cost: u32,
+    output_len: usize,
+) -> Result<Vec<u8>, Refusal> {
+    bleached(|| {
+        let argon2 = context(secret, data, variant, m_cost, t_cost, p_cost, output_len)?;
+        let mut output = vec![0; output_len];
+        match argon2.hash_password_into(password, salt, &mut output) {
+            Ok(()) => Ok(output),
+            // The same trap as `trap_if_out_of_memory`, from the raw API's
+            // own error type.
+            Err(argon2::Error::OutOfMemory) => std::process::abort(),
+            Err(_) => Err(Refusal::Invalid),
+        }
+    })
+}
+
+/// Verify `password` against a stored PHC string, keyed with `secret` (empty
+/// for none), refusing hashes whose cost parameters exceed the caller's
+/// limits. Associated data comes from the stored value's `data=`.
 ///
 /// The limits are checked before any memory is reserved, so a hostile stored
 /// value cannot make verification expensive. The comparison is constant-time.
@@ -200,6 +282,7 @@ pub fn hash(
 pub fn verify(
     password: &[u8],
     stored: &str,
+    secret: &[u8],
     max_m_cost: u32,
     max_t_cost: u32,
     max_p_cost: u32,
@@ -235,7 +318,7 @@ pub fn verify(
         // Hashed and compared here rather than through `verify_password`, which
         // ignores this `Argon2`'s version and reads a versionless hash as 0x13.
         // `Output`'s equality is constant-time.
-        match Argon2::new(algorithm, version, params)
+        match keyed(secret, algorithm, version, params)?
             .hash_password_with_salt(password, &salt)
             .map_err(trap_if_out_of_memory)
         {

@@ -8,13 +8,16 @@
 
 import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { hash, hashPassword, verify, verifyPassword } from "../src/index.ts";
+import { deriveKey, hash, hashPassword, verify, verifyPassword } from "../src/index.ts";
 
 /** 64 bytes no hash, salt or allocator bookkeeping will produce by chance. */
 const MARKER = "Zq7!".repeat(16);
 const MARKER_BYTES = new TextEncoder().encode(MARKER);
 /** A slice long enough to rule out coincidence, short enough to catch a partial copy. */
 const NEEDLE = MARKER_BYTES.subarray(0, 12);
+/** The marker as an argon2 secret, which is at most 32 bytes. */
+const SECRET = MARKER_BYTES.slice(0, 32);
+const SALT = new Uint8Array(16).fill(9);
 
 const CHEAP = { memoryKiB: 64, iterations: 1 } as const;
 /** Over every limit `verify` enforces, so the module traps on allocation. */
@@ -62,6 +65,7 @@ describe("password residue in linear memory", () => {
     ["hash with a string", () => void hash(MARKER, CHEAP)],
     ["hash with bytes", () => void hash(MARKER_BYTES.slice(), CHEAP)],
     ["verify", () => void verify(MARKER, hash("other", CHEAP))],
+    ["deriveKey", () => void deriveKey(MARKER, { ...CHEAP, salt: SALT, length: 32 })],
     ["hashPassword", () => hashPassword(MARKER)],
     [
       "verifyPassword",
@@ -70,6 +74,19 @@ describe("password residue in linear memory", () => {
   ])("is gone after %s", async (_label, run) => {
     const live = captureFreshInstance();
     await run();
+    expect(contains(new Uint8Array(live.buffer), NEEDLE)).toBe(false);
+  });
+
+  it.each([
+    ["hash", () => void hash("other", { ...CHEAP, secret: SECRET })],
+    ["verify", () => void verify("other", hash("other", CHEAP), { secret: SECRET })],
+    [
+      "deriveKey",
+      () => void deriveKey("other", { ...CHEAP, salt: SALT, length: 32, secret: SECRET }),
+    ],
+  ])("is gone after %s, for the secret", (_label, run) => {
+    const live = captureFreshInstance();
+    run();
     expect(contains(new Uint8Array(live.buffer), NEEDLE)).toBe(false);
   });
 

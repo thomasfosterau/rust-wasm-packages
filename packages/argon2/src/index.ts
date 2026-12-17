@@ -5,7 +5,7 @@
  * wrapper over the RustCrypto `argon2` crate, compiled to
  * `wasm32-unknown-unknown` (see `src/lib.rs`).
  *
- * Two pairs of functions are exported:
+ * These functions are exported:
  *
  * - {@link hashPassword} / {@link verifyPassword} — fixed parameters, and
  *   `Promise`-returning to drop straight into password-hashing contracts that
@@ -13,8 +13,12 @@
  *   one). `verifyPassword` returns `false`, rather than throwing, for a stored
  *   value it cannot or will not check.
  * - {@link hash} / {@link verify} — synchronous, with the variant, costs, salt
- *   and digest length chosen by the caller, and a `verify` that tells a wrong
- *   password apart from a stored value it cannot or will not check.
+ *   and digest length chosen by the caller, an optional secret and associated
+ *   data, and a `verify` that tells a wrong password apart from a stored value
+ *   it cannot or will not check.
+ *
+ * {@link deriveKey} returns the raw argon2 output instead of a PHC string, for
+ * key derivation.
  *
  * The computation underneath is synchronous either way, which is what makes
  * this viable on workerd — there is no async task pool, and therefore no
@@ -33,6 +37,7 @@
 
 import {
   __reset as resetBindings,
+  derive as wasmDerive,
   hash as wasmHash,
   initSync,
   Refusal,
@@ -91,6 +96,20 @@ const DEFAULT_MAX_PARALLELISM = 8;
  */
 const DEFAULT_MAX_PASSWORD_BYTES = 4096;
 const MAX_PASSWORD_BYTES = 0x4000_0000;
+
+/**
+ * The longest secret `K` and associated data `X`, in bytes. argon2 caps the
+ * associated data at 32; the same cap on the secret fits any pepper.
+ */
+const MAX_SECRET_BYTES = 32;
+const MAX_ASSOCIATED_DATA_BYTES = 32;
+
+/** The key lengths {@link deriveKey} produces; argon2's minimum tag is 4 bytes. */
+const MIN_KEY_BYTES = 4;
+const MAX_KEY_BYTES = 1024;
+
+/** The salt lengths {@link deriveKey} accepts. */
+const MAX_DERIVE_SALT_BYTES = 1024;
 
 /** The argon2 variants. `argon2id` is the one to use unless you know otherwise. */
 export type Argon2Variant = "argon2id" | "argon2i" | "argon2d";
@@ -152,6 +171,26 @@ export interface HashOptions {
   readonly saltLength?: number;
   /** The longest password accepted, in UTF-8 bytes. Defaults to 4096. */
   readonly maxPasswordBytes?: number;
+  /**
+   * argon2's secret key `K` (RFC 9106 §3.1), up to 32 bytes: a pepper kept
+   * out of the database. It is never written into the PHC string, so
+   * {@link verify} needs it again. Empty is the same as none.
+   */
+  readonly secret?: Uint8Array;
+  /**
+   * argon2's associated data `X`, up to 32 bytes. Written into the PHC string
+   * as `data=`, so {@link verify} reads it from there. Empty is the same as
+   * none.
+   */
+  readonly associatedData?: Uint8Array;
+}
+
+/** Options for {@link deriveKey}: the salt and key length are required. */
+export interface DeriveKeyOptions extends Omit<HashOptions, "hashLength" | "salt" | "saltLength"> {
+  /** The salt, 8 to 1024 bytes. Deriving the same key again needs the same salt. */
+  readonly salt: Uint8Array;
+  /** Key length in bytes, 4 to 1024. */
+  readonly length: number;
 }
 
 /**
@@ -168,6 +207,12 @@ export interface VerifyOptions {
   readonly maxParallelism?: number;
   /** The longest password accepted, in UTF-8 bytes. Defaults to 4096. */
   readonly maxPasswordBytes?: number;
+  /**
+   * The secret the hash was written with ({@link HashOptions.secret}). A hash
+   * written with a secret and verified without it, or with another one, is a
+   * mismatch: the PHC string cannot say that a secret was used.
+   */
+  readonly secret?: Uint8Array;
 }
 
 // Returns `Uint8Array<ArrayBuffer>` rather than the default
@@ -339,6 +384,47 @@ function integer(name: string, value: number, min: number, max: number): number 
   return value;
 }
 
+/** An optional byte-string option, checked, or empty when absent. */
+function bytesOption(name: string, value: Uint8Array | undefined, maxBytes: number): Uint8Array {
+  if (value === undefined) return new Uint8Array();
+  if (!(value instanceof Uint8Array)) {
+    throw new Argon2Error("invalid-parameters", `${name} must be a Uint8Array`);
+  }
+  integer(`${name} length`, value.length, 0, maxBytes);
+  return value;
+}
+
+/** The variant and costs shared by {@link hash} and {@link deriveKey}, checked. */
+function costs(options: Omit<HashOptions, "hashLength" | "salt" | "saltLength">) {
+  const variant = options.variant ?? "argon2id";
+  if (!Object.hasOwn(VARIANT_IDS, variant)) {
+    throw new Argon2Error("invalid-parameters", "variant must be argon2id, argon2i or argon2d");
+  }
+  const parallelism = integer(
+    "parallelism",
+    options.parallelism ?? PARALLELISM,
+    1,
+    MAX_PARALLELISM,
+  );
+  return {
+    variant: VARIANT_IDS[variant],
+    parallelism,
+    memoryKiB: integer(
+      "memoryKiB",
+      options.memoryKiB ?? MEMORY_KIB,
+      MIN_MEMORY_KIB_PER_LANE * parallelism,
+      MAX_MEMORY_KIB,
+    ),
+    iterations: integer("iterations", options.iterations ?? ITERATIONS, 1, MAX_ITERATIONS),
+    secret: bytesOption("secret", options.secret, MAX_SECRET_BYTES),
+    associatedData: bytesOption(
+      "associatedData",
+      options.associatedData,
+      MAX_ASSOCIATED_DATA_BYTES,
+    ),
+  };
+}
+
 /** The salt to hash with: the caller's, or fresh bytes from Web Crypto. */
 function resolveSalt(salt: Uint8Array | undefined, saltLength: number | undefined): Uint8Array {
   if (salt === undefined) {
@@ -371,23 +457,7 @@ function resolveSalt(salt: Uint8Array | undefined, saltLength: number | undefine
  */
 export function hash(password: string | Uint8Array, options: HashOptions = {}): string {
   optionsObject(options);
-  const variant = options.variant ?? "argon2id";
-  if (!Object.hasOwn(VARIANT_IDS, variant)) {
-    throw new Argon2Error("invalid-parameters", "variant must be argon2id, argon2i or argon2d");
-  }
-  const parallelism = integer(
-    "parallelism",
-    options.parallelism ?? PARALLELISM,
-    1,
-    MAX_PARALLELISM,
-  );
-  const memoryKiB = integer(
-    "memoryKiB",
-    options.memoryKiB ?? MEMORY_KIB,
-    MIN_MEMORY_KIB_PER_LANE * parallelism,
-    MAX_MEMORY_KIB,
-  );
-  const iterations = integer("iterations", options.iterations ?? ITERATIONS, 1, MAX_ITERATIONS);
+  const { variant, parallelism, memoryKiB, iterations, secret, associatedData } = costs(options);
   const hashLength = integer(
     "hashLength",
     options.hashLength ?? HASH_BYTES,
@@ -399,7 +469,17 @@ export function hash(password: string | Uint8Array, options: HashOptions = {}): 
 
   try {
     const outcome = call(() =>
-      wasmHash(bytes, salt, VARIANT_IDS[variant], memoryKiB, iterations, parallelism, hashLength),
+      wasmHash(
+        bytes,
+        salt,
+        secret,
+        associatedData,
+        variant,
+        memoryKiB,
+        iterations,
+        parallelism,
+        hashLength,
+      ),
     );
     if (!outcome.refused) return outcome.value;
     // The arguments were checked above, so the module refusing them means
@@ -440,8 +520,60 @@ export function verify(
   return verifyWithin(password, stored, verifyLimits(options));
 }
 
+/**
+ * Derive raw key material from a password: the argon2 tag itself, rather
+ * than a PHC string, for an encryption key or another key derivation. The
+ * salt and key length are required, since deriving the same key again needs
+ * both; the other options are {@link hash}'s, with the same defaults.
+ *
+ * Synchronous, like {@link hash}. The returned bytes are the caller's to wipe.
+ *
+ * @throws {Argon2Error} `invalid-parameters` for an argument that is the
+ * wrong type or out of range, checked before any work is done; `internal`
+ * when the memory cost cannot be allocated.
+ */
+export function deriveKey(password: string | Uint8Array, options: DeriveKeyOptions): Uint8Array {
+  optionsObject(options);
+  const { variant, parallelism, memoryKiB, iterations, secret, associatedData } = costs(options);
+  const length = integer("length", options.length, MIN_KEY_BYTES, MAX_KEY_BYTES);
+  if (!(options.salt instanceof Uint8Array)) {
+    throw new Argon2Error("invalid-parameters", "salt must be a Uint8Array");
+  }
+  integer("salt length", options.salt.length, MIN_SALT_BYTES, MAX_DERIVE_SALT_BYTES);
+  const [bytes, owned] = passwordBytes(password, maxPasswordBytes(options.maxPasswordBytes));
+
+  try {
+    const outcome = call(() =>
+      wasmDerive(
+        bytes,
+        options.salt,
+        secret,
+        associatedData,
+        variant,
+        memoryKiB,
+        iterations,
+        parallelism,
+        length,
+      ),
+    );
+    if (!outcome.refused) return outcome.value;
+    throw new Argon2Error(
+      outcome.refusal === Refusal.Internal ? "internal" : "invalid-parameters",
+      `the module refused to derive a key (refusal ${outcome.thrown})`,
+    );
+  } finally {
+    if (owned) bytes.fill(0);
+  }
+}
+
 /** {@link VerifyOptions}, checked, with every default filled in. */
-type VerifyLimits = { readonly [Key in keyof VerifyOptions]-?: number };
+interface VerifyLimits {
+  readonly maxMemoryKiB: number;
+  readonly maxIterations: number;
+  readonly maxParallelism: number;
+  readonly maxPasswordBytes: number;
+  readonly secret: Uint8Array;
+}
 
 function verifyLimits(options: VerifyOptions): VerifyLimits {
   optionsObject(options);
@@ -465,6 +597,7 @@ function verifyLimits(options: VerifyOptions): VerifyLimits {
       MAX_PARALLELISM,
     ),
     maxPasswordBytes: maxPasswordBytes(options.maxPasswordBytes),
+    secret: bytesOption("secret", options.secret, MAX_SECRET_BYTES),
   };
 }
 
@@ -478,7 +611,14 @@ function verifyWithin(
   let outcome: Outcome<boolean>;
   try {
     outcome = call(() =>
-      wasmVerify(bytes, stored, limits.maxMemoryKiB, limits.maxIterations, limits.maxParallelism),
+      wasmVerify(
+        bytes,
+        stored,
+        limits.secret,
+        limits.maxMemoryKiB,
+        limits.maxIterations,
+        limits.maxParallelism,
+      ),
     );
   } finally {
     if (owned) bytes.fill(0);
@@ -514,7 +654,17 @@ export async function hashPassword(password: string): Promise<string> {
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
   try {
     const outcome = call(() =>
-      wasmHash(bytes, salt, VARIANT_IDS.argon2id, MEMORY_KIB, ITERATIONS, PARALLELISM, HASH_BYTES),
+      wasmHash(
+        bytes,
+        salt,
+        new Uint8Array(),
+        new Uint8Array(),
+        VARIANT_IDS.argon2id,
+        MEMORY_KIB,
+        ITERATIONS,
+        PARALLELISM,
+        HASH_BYTES,
+      ),
     );
     if (!outcome.refused) return outcome.value;
     throw new Argon2Error("internal", `the module refused to hash (refusal ${outcome.thrown})`);

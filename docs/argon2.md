@@ -36,19 +36,29 @@ try {
 
 ### Options for `hash`
 
-| Option        | Default      | Allowed                                      |
-| ------------- | ------------ | -------------------------------------------- |
-| `variant`     | `"argon2id"` | `"argon2id"`, `"argon2i"`, `"argon2d"`       |
-| `memoryKiB`   | 19456        | an integer from 8 × `parallelism` to 4194303 |
-| `iterations`  | 2            | an integer from 1 to 4294967295              |
-| `parallelism` | 1            | an integer from 1 to 16777215                |
-| `hashLength`  | 32           | 10 to 64 bytes, what a PHC string can carry  |
-| `salt`        | generated    | a `Uint8Array` of 8 to 48 bytes              |
-| `saltLength`  | 16           | 8 to 48 bytes; not together with `salt`      |
+| Option           | Default      | Allowed                                      |
+| ---------------- | ------------ | -------------------------------------------- |
+| `variant`        | `"argon2id"` | `"argon2id"`, `"argon2i"`, `"argon2d"`       |
+| `memoryKiB`      | 19456        | an integer from 8 × `parallelism` to 4194303 |
+| `iterations`     | 2            | an integer from 1 to 4294967295              |
+| `parallelism`    | 1            | an integer from 1 to 16777215                |
+| `hashLength`     | 32           | 10 to 64 bytes, what a PHC string can carry  |
+| `salt`           | generated    | a `Uint8Array` of 8 to 48 bytes              |
+| `saltLength`     | 16           | 8 to 48 bytes; not together with `salt`      |
+| `secret`         | none         | a `Uint8Array` of up to 32 bytes             |
+| `associatedData` | none         | a `Uint8Array` of up to 32 bytes             |
 
 Anything else is rejected with `invalid-parameters` before the wasm module is entered. `parallelism` sets the number of lanes, which changes the digest; the lanes are computed one after another on the calling thread, so it does not make hashing faster.
 
 Hashes are always written at argon2 version 19 (0x13). `verify` also accepts version 16 (0x10), and reads a hash with no version field as version 16, as the argon2 encoding specifies.
+
+### A secret and associated data
+
+`secret` is argon2's secret key `K` and `associatedData` its associated data `X` (RFC 9106 §3.1). Both feed the digest. The secret is the specified way to pepper a password hash: keep it out of the database, and pass it to `verify` again (`verify(password, stored, { secret })`), because it is never written into the PHC string. A hash written with a secret and checked without it, or with another one, is a mismatch (`false`), since the stored value cannot say a secret was used. The associated data is written into the PHC string as `data=`, so `verify` reads it from there. Inside the module the secret is copied, used and wiped like the password.
+
+### Deriving a key
+
+`deriveKey(password, { salt, length, ...options })` returns the raw argon2 output, a `Uint8Array` of `length` bytes (4 to 1024), instead of a PHC string: for an encryption key, say. `salt` (8 to 1024 bytes) and `length` are required, since deriving the same key again needs both; the other options are `hash`'s, with the same defaults. The RFC 9106 §5 test vectors pass through it for all three variants. The returned bytes are the caller's to wipe.
 
 ### Errors
 
