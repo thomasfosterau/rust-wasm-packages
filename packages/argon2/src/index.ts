@@ -10,7 +10,8 @@
  * - {@link hashPassword} / {@link verifyPassword} — fixed parameters, and
  *   `Promise`-returning to drop straight into password-hashing contracts that
  *   expect async (Better Auth's `emailAndPassword.password.{hash,verify}`, for
- *   one). `verifyPassword` never throws for a bad stored value.
+ *   one). `verifyPassword` returns `false`, rather than throwing, for a stored
+ *   value it cannot or will not check.
  * - {@link hash} / {@link verify} — synchronous, with the variant, costs, salt
  *   and digest length chosen by the caller, and a `verify` that tells a wrong
  *   password apart from a stored value it cannot or will not check.
@@ -72,6 +73,15 @@ const DEFAULT_MAX_MEMORY_KIB = 131_072;
 const DEFAULT_MAX_ITERATIONS = 10;
 const DEFAULT_MAX_PARALLELISM = 8;
 
+/**
+ * The longest password, in UTF-8 bytes, any function accepts unless told
+ * otherwise. Far above any real password (Django and passlib use the same
+ * limit), and low enough that a request body cannot grow the module's memory,
+ * which never shrinks.
+ */
+const DEFAULT_MAX_PASSWORD_BYTES = 4096;
+const MAX_PASSWORD_BYTES = 0x4000_0000;
+
 /** The argon2 variants. `argon2id` is the one to use unless you know otherwise. */
 export type Argon2Variant = "argon2id" | "argon2i" | "argon2d";
 
@@ -130,11 +140,14 @@ export interface HashOptions {
   readonly salt?: Uint8Array;
   /** Length of the generated salt, 8 to 48 bytes. Defaults to 16. */
   readonly saltLength?: number;
+  /** The longest password accepted, in UTF-8 bytes. Defaults to 4096. */
+  readonly maxPasswordBytes?: number;
 }
 
 /**
- * Limits on what {@link verify} will spend on a stored hash. A hash that asks
- * for more is refused with `unsupported-hash` before any memory is reserved.
+ * Limits on what {@link verify} and {@link verifyPassword} will spend on a
+ * stored hash. A hash that asks for more is refused before any memory is
+ * reserved.
  */
 export interface VerifyOptions {
   /** Defaults to 131072 (128 MiB). */
@@ -143,6 +156,8 @@ export interface VerifyOptions {
   readonly maxIterations?: number;
   /** Defaults to 8. */
   readonly maxParallelism?: number;
+  /** The longest password accepted, in UTF-8 bytes. Defaults to 4096. */
+  readonly maxPasswordBytes?: number;
 }
 
 /**
@@ -309,11 +324,36 @@ function readResult(wasm: Argon2Exports, length: number): string {
 /**
  * The password as bytes, and whether those bytes are a copy made here. A copy
  * is wiped after use; a caller's own `Uint8Array` is theirs to wipe.
+ *
+ * A password over `maxBytes` is refused before it reaches the module. A
+ * string's UTF-16 length is a lower bound on its UTF-8 length, so a huge
+ * string is refused without being encoded.
  */
-function passwordBytes(password: string | Uint8Array): readonly [Uint8Array, boolean] {
-  if (typeof password === "string") return [encoder.encode(password), true];
-  if (password instanceof Uint8Array) return [password, false];
+function passwordBytes(
+  password: string | Uint8Array,
+  maxBytes: number,
+): readonly [Uint8Array, boolean] {
+  const tooLong = () =>
+    new Argon2Error("invalid-parameters", `the password is longer than ${maxBytes} bytes`);
+  if (typeof password === "string") {
+    if (password.length > maxBytes) throw tooLong();
+    const bytes = encoder.encode(password);
+    if (bytes.length > maxBytes) {
+      bytes.fill(0);
+      throw tooLong();
+    }
+    return [bytes, true];
+  }
+  if (password instanceof Uint8Array) {
+    if (password.length > maxBytes) throw tooLong();
+    return [password, false];
+  }
   throw new Argon2Error("invalid-parameters", "the password must be a string or a Uint8Array");
+}
+
+/** The `maxPasswordBytes` option, checked, or its default. */
+function maxPasswordBytes(value: number | undefined): number {
+  return integer("maxPasswordBytes", value ?? DEFAULT_MAX_PASSWORD_BYTES, 1, MAX_PASSWORD_BYTES);
 }
 
 /** `options`, checked to be an object: `null` is not a way to omit it. */
@@ -388,7 +428,7 @@ export function hash(password: string | Uint8Array, options: HashOptions = {}): 
     MAX_HASH_BYTES,
   );
   const salt = resolveSalt(options.salt, options.saltLength);
-  const [bytes, owned] = passwordBytes(password);
+  const [bytes, owned] = passwordBytes(password, maxPasswordBytes(options.maxPasswordBytes));
 
   try {
     return call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
@@ -435,26 +475,43 @@ export function verify(
   if (typeof stored !== "string") {
     throw new Argon2Error("invalid-parameters", "the stored hash must be a string");
   }
+  return verifyWithin(password, stored, verifyLimits(options));
+}
+
+/** {@link VerifyOptions}, checked, with every default filled in. */
+type VerifyLimits = { readonly [Key in keyof VerifyOptions]-?: number };
+
+function verifyLimits(options: VerifyOptions): VerifyLimits {
   optionsObject(options);
-  const maxMemoryKiB = integer(
-    "maxMemoryKiB",
-    options.maxMemoryKiB ?? DEFAULT_MAX_MEMORY_KIB,
-    1,
-    MAX_MEMORY_KIB,
-  );
-  const maxIterations = integer(
-    "maxIterations",
-    options.maxIterations ?? DEFAULT_MAX_ITERATIONS,
-    1,
-    MAX_ITERATIONS,
-  );
-  const maxParallelism = integer(
-    "maxParallelism",
-    options.maxParallelism ?? DEFAULT_MAX_PARALLELISM,
-    1,
-    MAX_PARALLELISM,
-  );
-  const [bytes, owned] = passwordBytes(password);
+  return {
+    maxMemoryKiB: integer(
+      "maxMemoryKiB",
+      options.maxMemoryKiB ?? DEFAULT_MAX_MEMORY_KIB,
+      1,
+      MAX_MEMORY_KIB,
+    ),
+    maxIterations: integer(
+      "maxIterations",
+      options.maxIterations ?? DEFAULT_MAX_ITERATIONS,
+      1,
+      MAX_ITERATIONS,
+    ),
+    maxParallelism: integer(
+      "maxParallelism",
+      options.maxParallelism ?? DEFAULT_MAX_PARALLELISM,
+      1,
+      MAX_PARALLELISM,
+    ),
+    maxPasswordBytes: maxPasswordBytes(options.maxPasswordBytes),
+  };
+}
+
+function verifyWithin(
+  password: string | Uint8Array,
+  stored: string,
+  limits: VerifyLimits,
+): boolean {
+  const [bytes, owned] = passwordBytes(password, limits.maxPasswordBytes);
   const storedBytes = encoder.encode(stored);
 
   let outcome: number;
@@ -465,9 +522,9 @@ export function verify(
         bytes.length,
         storedPtr,
         storedBytes.length,
-        maxMemoryKiB,
-        maxIterations,
-        maxParallelism,
+        limits.maxMemoryKiB,
+        limits.maxIterations,
+        limits.maxParallelism,
       ),
     );
   } finally {
@@ -495,13 +552,16 @@ export function verify(
  * Hash a plaintext password into a self-describing argon2id PHC string
  * (`$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`).
  *
+ * Rejects with `invalid-parameters` for a password over 4096 UTF-8 bytes; use
+ * {@link hash} with `maxPasswordBytes` for longer ones.
+ *
  * The salt comes from Web Crypto rather than the wasm module — keeping
  * `getrandom` out of the Rust build is what lets it target
  * `wasm32-unknown-unknown` with no syscall surface at all.
  */
 export async function hashPassword(password: string): Promise<string> {
+  const [bytes] = passwordBytes(password, DEFAULT_MAX_PASSWORD_BYTES);
   const salt = crypto.getRandomValues(new Uint8Array(SALT_BYTES));
-  const bytes = encoder.encode(password);
   try {
     return call(bytes, salt, (wasm, passwordPtr, saltPtr) => {
       const length = wasm.hash(
@@ -524,30 +584,26 @@ export async function hashPassword(password: string): Promise<string> {
 /**
  * Verify a plaintext password against a stored argon2 PHC string.
  *
- * Returns `false` — never throws — for a malformed or foreign stored value
- * (a legacy `pbkdf2-sha256$…` hash, or corrupt data), so a bad row fails
- * verification instead of failing the request.
+ * Returns `false`, rather than throwing, for anything but a match: a wrong
+ * password, a malformed or foreign stored value (a legacy `pbkdf2-sha256$…`
+ * hash, or corrupt data), a stored hash whose costs exceed the
+ * {@link VerifyOptions} limits (the same defaults as {@link verify}), and a
+ * password over `maxPasswordBytes`. A bad row fails verification instead of
+ * failing the request, and a hostile one costs nothing.
  *
- * It spends whatever the stored hash asks for. Where the stored value might
- * be hostile, or the reason for a failure matters, use {@link verify}.
+ * It rejects only for invalid `options`, and with `internal` when the
+ * computation itself fails. Where the reason for a failure matters, use
+ * {@link verify}.
  */
-export async function verifyPassword({
-  hash: stored,
-  password,
-}: {
-  hash: string;
-  password: string;
-}): Promise<boolean> {
-  const bytes = encoder.encode(password);
-  const storedBytes = encoder.encode(stored);
+export async function verifyPassword(
+  { hash: stored, password }: { hash: string; password: string },
+  options: VerifyOptions = {},
+): Promise<boolean> {
+  const limits = verifyLimits(options);
   try {
-    return call(
-      bytes,
-      storedBytes,
-      (wasm, passwordPtr, storedPtr) =>
-        wasm.verify(passwordPtr, bytes.length, storedPtr, storedBytes.length) === 1,
-    );
-  } finally {
-    bytes.fill(0);
+    return verifyWithin(password, String(stored), limits);
+  } catch (error) {
+    if (error instanceof Argon2Error && error.code !== "internal") return false;
+    throw error;
   }
 }

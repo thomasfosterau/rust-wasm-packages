@@ -318,13 +318,78 @@ describe("a failed allocation", () => {
     instantiated.mockRestore();
     expect(await verifyPassword(PUBLISHED_0_1_1[0])).toBe(true);
   });
+});
 
-  it("is what an over-large stored hash does to verifyPassword, which has no limits", async () => {
-    const hostile = PUBLISHED_0_1_1[0].hash.replace("m=19456", "m=4194303");
-    await expect(verifyPassword({ hash: hostile, password: PASSWORD })).rejects.toMatchObject({
-      code: "internal",
+describe("verifyPassword's limits", () => {
+  it.each([
+    ["memory", "m=19456", "m=4194303"],
+    ["iterations", "t=2", "t=4294967295"],
+    ["parallelism", "p=1", "p=255"],
+  ])(
+    "returns false, without computing, for a stored hash over the %s limit",
+    async (_label, from, to) => {
+      const instantiated = vi.spyOn(WebAssembly, "Instance");
+      const hostile = PUBLISHED_0_1_1[0].hash.replace(from, to);
+      expect(await verifyPassword({ hash: hostile, password: PASSWORD })).toBe(false);
+      // No trap, so no replacement instance.
+      expect(instantiated).not.toHaveBeenCalled();
+    },
+  );
+
+  it("computes a costlier hash once the caller raises the limit", async () => {
+    const stored = hash(PASSWORD, { memoryKiB: 64, iterations: 11 });
+    expect(await verifyPassword({ hash: stored, password: PASSWORD })).toBe(false);
+    expect(await verifyPassword({ hash: stored, password: PASSWORD }, { maxIterations: 11 })).toBe(
+      true,
+    );
+  });
+
+  it("rejects invalid options instead of reading them as a wrong password", async () => {
+    await expect(verifyPassword(PUBLISHED_0_1_1[0], { maxIterations: 0 })).rejects.toMatchObject({
+      code: "invalid-parameters",
     });
-    expect(await verifyPassword(PUBLISHED_0_1_1[0])).toBe(true);
+  });
+});
+
+describe("password length", () => {
+  const atLimit = "a".repeat(4096);
+  const overLimit = "a".repeat(4097);
+  // Two bytes per character in UTF-8, so over the limit in bytes but not in
+  // UTF-16 code units.
+  const wideOverLimit = "é".repeat(2049);
+
+  it("accepts a password at the limit", async () => {
+    const stored = hash(atLimit, CHEAP);
+    expect(verify(atLimit, stored)).toBe(true);
+    expect(await verifyPassword({ hash: await hashPassword(atLimit), password: atLimit })).toBe(
+      true,
+    );
+  });
+
+  it.each([
+    ["a string", overLimit],
+    ["a multi-byte string", wideOverLimit],
+    ["bytes", new Uint8Array(4097)],
+  ])("refuses %s over the limit", async (_label, password) => {
+    const stored = hash(PASSWORD, { ...CHEAP, salt: FIXED_SALT });
+    expect(codeOf(() => hash(password, CHEAP))).toBe("invalid-parameters");
+    expect(codeOf(() => verify(password, stored))).toBe("invalid-parameters");
+    if (typeof password === "string") {
+      await expect(hashPassword(password)).rejects.toMatchObject({ code: "invalid-parameters" });
+      expect(await verifyPassword({ hash: stored, password })).toBe(false);
+    }
+  });
+
+  it("refuses a huge string without encoding it", () => {
+    const encode = vi.spyOn(TextEncoder.prototype, "encode");
+    expect(codeOf(() => hash("a".repeat(1 << 20), CHEAP))).toBe("invalid-parameters");
+    expect(encode).not.toHaveBeenCalled();
+  });
+
+  it("takes a higher limit as an option", () => {
+    const stored = hash(overLimit, { ...CHEAP, maxPasswordBytes: 8192 });
+    expect(verify(overLimit, stored, { maxPasswordBytes: 8192 })).toBe(true);
+    expect(codeOf(() => verify(overLimit, stored))).toBe("invalid-parameters");
   });
 });
 
