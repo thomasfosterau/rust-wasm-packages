@@ -35,6 +35,8 @@ catalog:
   "@vitest/coverage-istanbul": 5.1.1
   # wasm-opt for the post-cargo pass in each package's build-wasm script.
   binaryen: 132.0.0
+  # Property-based tests, with node:crypto's argon2 as the oracle.
+  fast-check: ^4.11.0
   typescript: ^7.0.2
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0

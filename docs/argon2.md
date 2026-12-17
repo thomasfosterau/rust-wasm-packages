@@ -90,6 +90,14 @@ Each default is twice the largest value in any profile below. Raise a limit if y
 
 Every function refuses a password longer than 4096 UTF-8 bytes before copying it into the module, whose memory never shrinks: `hash` and `verify` throw `invalid-parameters`, `hashPassword` rejects with it, and `verifyPassword` returns `false`. `hash` and `verify` take a `maxPasswordBytes` option for longer passwords.
 
+### Strings with a lone surrogate
+
+A `string` password is hashed as its UTF-8 bytes. A string that is not well-formed UTF-16 (one holding a lone surrogate, such as `"\uD800"`) has no UTF-8 form: `TextEncoder` would replace each lone surrogate with U+FFFD, so every such string would hash like the others that differ only in their lone surrogates. Every function refuses one instead, the same way as an overlong password: `hash`, `verify` and `deriveKey` throw `invalid-parameters`, `hashPassword` rejects with it, and `verifyPassword` returns `false`. Passwords from HTML forms are always well-formed. To hash a string's bytes exactly as some other encoder produced them, pass a `Uint8Array`.
+
+### Tested against Node's argon2
+
+`tests/properties.test.ts` checks the package against Node's own `crypto.argon2Sync` over the parameter space (every variant, small memory and iteration costs, 1 to 4 lanes, 10 to 64-byte digests, 8 to 48-byte salts, secrets and associated data), along with properties of `verify`: it matches exactly the bytes that were hashed, fails after any one byte of a salt or digest changes, never throws anything but an `Argon2Error`, and refuses every cost above its limits.
+
 ## Parameters
 
 The defaults are OWASP's second recommended argon2id option, for memory-constrained environments: **19 MiB, 2 iterations, 1 degree of parallelism**.
