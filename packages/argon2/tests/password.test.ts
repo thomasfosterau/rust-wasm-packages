@@ -13,6 +13,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { hashPassword, verifyPassword } from "../src/index.ts";
+import { VERSION_16 } from "./fixtures/hashes.ts";
 
 /** `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>` — the pinned parameters. */
 const PHC = /^\$argon2id\$v=19\$m=19456,t=2,p=1\$[A-Za-z0-9+/]+\$[A-Za-z0-9+/]+$/;
@@ -58,6 +59,13 @@ describe("verifyPassword", () => {
     ["a foreign PBKDF2 hash from the previous scheme", "pbkdf2-sha256$100000$c2FsdA$aGFzaA"],
   ])("returns false rather than throwing for %s", async (_label, stored) => {
     expect(await verifyPassword({ hash: stored, password: "anything" })).toBe(false);
+  });
+
+  it("reads a hash with no version field as version 16, as the encoding means", async () => {
+    const versionless = VERSION_16.replace("$v=16", "");
+    const password = "correct horse battery staple";
+    expect(await verifyPassword({ hash: versionless, password })).toBe(true);
+    expect(await verifyPassword({ hash: versionless, password: "wrong" })).toBe(false);
   });
 
   it("verifies against the parameters in the stored hash, not the current defaults", async () => {

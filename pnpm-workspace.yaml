@@ -26,6 +26,8 @@ allowBuilds:
 # the version `vite-plus` depends on (Dependabot cannot bump an alias, so
 # re-run `vp migrate` with every vite-plus bump).
 catalog:
+  # wasm-opt for the post-cargo pass in each package's build-wasm script.
+  binaryen: 132.0.0
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8001
   vite-plus: 1.8.0
 overrides:

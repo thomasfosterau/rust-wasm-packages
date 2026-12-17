@@ -51,6 +51,9 @@
   "scripts": {
     "clean": "rm -rf dist target src/wasm.generated.ts"
   },
+  "devDependencies": {
+    "binaryen": "catalog:"
+  },
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
   }
