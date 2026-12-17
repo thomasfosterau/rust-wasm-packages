@@ -1,5 +1,25 @@
 # @thomasfosterau/argon2
 
+## 0.3.0
+
+### Minor Changes
+
+- 211c873: `verifyPassword` now caps what a stored hash can make it spend, with the same limits as `verify` (128 MiB, 10 iterations, 8 lanes by default), and returns `false` for a hash above them instead of computing it. Pass a second argument to raise them: `verifyPassword({ hash, password }, { maxIterations: 20 })`.
+
+  Every function now refuses a password over 4096 UTF-8 bytes before it reaches the module, whose memory never shrinks: `hash` and `verify` throw `invalid-parameters`, `hashPassword` rejects with it, and `verifyPassword` returns `false`. `hash` and `verify` take a `maxPasswordBytes` option for longer passwords.
+
+- 2ff93d0: `hash` takes argon2's secret key (`secret`, a pepper that is never written into the PHC string) and associated data (`associatedData`, written as `data=`), and `verify` takes the `secret` again. New `deriveKey(password, { salt, length, ...options })` returns the raw argon2 output for key derivation. The RFC 9106 test vectors pass, and the output matches Node's `crypto.argon2Sync`.
+- 446af56: A password string holding a lone surrogate is refused (`invalid-parameters`; `verifyPassword` returns `false`) instead of being hashed with each lone surrogate replaced by U+FFFD, which made such strings verify against each other's hashes. Pass a `Uint8Array` to hash exact bytes.
+- f263128: The module gives grown memory back. After a call that leaves its memory larger than a high-water mark (38912 KiB by default, twice the default profile), the instance is dropped, its memory wiped, and the next call runs on a fresh, small instance, which costs that call about 0.6 ms. `setMemoryHighWaterMark(kib)` moves the mark (`Infinity` turns it off), and `release()` gives the memory back at once.
+- 04a876e: **Breaking:** the wrapper now talks to the wasm through wasm-bindgen glue instead of a hand-written C ABI, and the `wasmModule` export is removed along with the ABI it exposed (`alloc`, `dealloc`, `last_ptr`, `hash_with`, `verify_with`). `hash`, `verify`, `hashPassword` and `verifyPassword` are unchanged. The wasm is still embedded, compiled once at module scope and run synchronously, so the package keeps working on Workers; a trapped instance is still wiped and replaced.
+
+### Patch Changes
+
+- 96abfc2: `hash` and `hashPassword` now fail with a typed `Argon2Error` (`invalid-parameters`, or `internal` for a failed allocation) when the module refuses to hash, instead of `internal` wrapping a plain `Error`, and an exception that is not a WebAssembly trap no longer retires the instance.
+- 0d7571b: `verifyPassword` (and the wasm `verify` export) now read a stored hash with no `v=` field as argon2 version 16, as the encoding means and as `verify` already did. Such a hash used to be recomputed at version 19, so the correct password was rejected.
+- 0d7571b: The embedded wasm is now passed through `wasm-opt -O3`, which makes it about 10% smaller (76 KB to 68 KB) with the same output and the same per-hash time.
+- a8c24c3: Nothing derived from the password now outlives a call in the module's memory. argon2 freed its working memory without wiping it, and its first blocks are enough to recompute a digest without the password; the module's allocator now zeroes everything it frees. The Blake2b hasher's buffer is wiped too, and each call overwrites the stack its work used.
+
 ## 0.2.0
 
 ### Minor Changes
