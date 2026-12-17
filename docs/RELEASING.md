@@ -86,7 +86,7 @@ that silently skipped `build:wasm` would be the small one.
    starts CI on it. The PR's own `pull_request` run, started by
    github-actions[bot], stops at "action required" and reports nothing, so the
    job dispatches `ci.yml` on `changeset-release/trunk`, and that run gives
-   the PR its `ci (node lts)` / `ci (node latest)` checks. To re-run them by
+   the PR its `ci` check. To re-run it by
    hand, run the CI workflow on that branch from the Actions tab.
    This step runs outside the
    `release` environment, so it needs no approval. Review the PR like any

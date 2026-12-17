@@ -112,7 +112,7 @@ jobs:
 
       # The version commit is pushed by github-actions[bot] with GITHUB_TOKEN,
       # so the PR's own `pull_request` CI run stops at "action required" and
-      # never reports the required `ci (node …)` checks. A `workflow_dispatch`
+      # never reports the required `ci` check. A `workflow_dispatch`
       # run, which GITHUB_TOKEN may start, runs straight away and reports on
       # the PR's head commit like any other.
       - name: Run CI on the version PR
