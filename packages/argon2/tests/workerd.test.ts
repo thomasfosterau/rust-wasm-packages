@@ -250,21 +250,6 @@ describe("inside workerd at compatibility date 2025-06-01", () => {
     );
     expect(verify("password", String(result["last"]), { maxMemoryKiB: 65_536 })).toBe(true);
   });
-
-  // A benchmark, not a check: `vp run bench` runs it.
-  it.runIf(process.env["ARGON2_BENCH"] === "1").each([
-    ["default", "memoryKiB=19456&iterations=2&parallelism=1", 10],
-    ["server", "memoryKiB=65536&iterations=3&parallelism=4", 5],
-  ])("reports the time per hash at the %s profile", async (profile, query, count) => {
-    // Warm up, so that growing the module's memory is not part of the figure.
-    await getJson(runtime, `/hash?${query}&count=1`);
-
-    const started = performance.now();
-    await getJson(runtime, `/hash?${query}&count=${count}`);
-    const perHash = (performance.now() - started) / count;
-    console.info(`workerd, ${profile} profile (${query}): ${perHash.toFixed(1)} ms per hash`);
-    expect(perHash).toBeGreaterThan(0);
-  });
 });
 
 describe("module-scope compilation and the compatibility date", () => {

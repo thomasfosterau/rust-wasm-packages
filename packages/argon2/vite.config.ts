@@ -25,13 +25,6 @@ export default defineConfig({
         dependsOn: ["build"],
         cache: false,
       },
-      // Hashing speed inside workerd at the default and server profiles. A
-      // benchmark, not a gate: nothing in `ci` runs it.
-      bench: {
-        command: "ARGON2_BENCH=1 vp test run tests/workerd.test.ts -t 'time per hash'",
-        dependsOn: ["build"],
-        cache: false,
-      },
       // Rust formatting and Clippy, warnings denied, against the wasm target.
       "check:rust": {
         command: [

@@ -22,6 +22,9 @@ export default defineConfig({
           "vp run -r build && vp check --deny-warnings && vp run -r check:rust && vp run -r test:coverage && pnpm audit --audit-level high",
         cache: false,
       },
+      // Compares argon2 implementations and writes docs/benchmarks.md
+      // (bench/). Not part of `ci`: shared runners are too noisy for a gate.
+      bench: { command: "vp run --filter ./bench bench", cache: false },
       // The `latest` CI leg: only what runs on Node, so the Node-independent
       // gates run once (create's docs/testing.md).
       "ci:node": {
@@ -48,6 +51,12 @@ export default defineConfig({
         // string`) to check what the functions do with them at run time.
         files: ["packages/*/tests/**"],
         rules: { "typescript/no-unsafe-type-assertion": "off" },
+      },
+      {
+        // A benchmark times one hash at a time: running them concurrently
+        // would measure contention instead.
+        files: ["bench/**"],
+        rules: { "no-await-in-loop": "off" },
       },
     ],
     options: {

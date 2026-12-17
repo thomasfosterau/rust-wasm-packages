@@ -34,6 +34,8 @@ vp run -r test    # every package's Vitest suite, against the real compiled wasm
 pnpm audit --audit-level high  # known high-severity advisories (network)
 ```
 
+`vp run bench` compares the argon2 implementations and rewrites [docs/benchmarks.md](docs/benchmarks.md) (the private `bench/` package). It is not part of `ci`; run it on a quiet machine before committing a new table.
+
 Build first on a clean checkout: `src/wasm.generated.ts` is generated, never committed, and nothing type-checks until `build:wasm` has emitted it.
 
 ## Pull requests

@@ -10,6 +10,8 @@
 # `wasm32-unknown-unknown` target, so rustup installs it on first use.
 packages:
   - "packages/*"
+  # Private: the benchmark comparing argon2 implementations (docs/benchmarks.md).
+  - "bench"
 
 allowBuilds:
   # Pulled in transitively by the Vite+ toolchain; needs its postinstall to
@@ -22,6 +24,9 @@ allowBuilds:
   # platform-specific optional dependency; the postinstall is only a fallback
   # download for when that was skipped, and a test fails if the binary is absent.
   workerd: false
+  # The bench's node-gyp argon2 ships prebuilt binaries; the install script
+  # only compiles when none fits the platform.
+  argon2: false
 # Written by `vp migrate`: `vite` is vite-plus's core under an npm alias, at
 # the version `vite-plus` depends on (Dependabot cannot bump an alias, so
 # re-run `vp migrate` with every vite-plus bump).
@@ -29,6 +34,10 @@ allowBuilds:
 catalogMode: strict
 catalog:
   "@changesets/cli": ^3.0.3
+  # The bench package's comparison implementations.
+  "@node-rs/argon2": ^2.2.2
+  argon2: ^0.45.3
+  hash-wasm: ^4.13.0
   "@types/node": ^26.6.11
   # Must equal the vitest that vite-plus bundles, or Vitest refuses to start;
   # moved by hand on vite-plus's Dependabot PR.
