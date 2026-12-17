@@ -28,12 +28,21 @@ export default defineConfig({
         command: "vp run -r build && vp run -r test:coverage",
         cache: false,
       },
+      // The Release workflow's `build` job: packs each public package whose
+      // version isn't on npm into `release/` beside its CycloneDX SBOM, with
+      // `release/manifest.json` listing them in dependency order. It
+      // publishes nothing, so it is also the dry run.
+      "release:pack": {
+        command: "node scripts/release.ts pack",
+        dependsOn: ["@thomasfosterau/argon2#build"],
+        cache: false,
+      },
     },
   },
 
   /** `vp check` (Oxlint + tsgolint) — type-aware across all packages. */
   lint: {
-    ignorePatterns: ["**/dist/**", "**/target/**"],
+    ignorePatterns: ["**/dist/**", "**/target/**", "release/**"],
     options: {
       typeAware: true,
       typeCheck: true,

@@ -9,9 +9,9 @@ package is currently published from this monorepo:
 ## One-time repository setup (required)
 
 Publishing uses **npm [Trusted Publishing](https://docs.npmjs.com/trusted-publishers/)
-via OIDC** — no long-lived `NPM_TOKEN`. The workflow already has
-`permissions: id-token: write` and upgrades npm to a version that supports OIDC
-(>= 11.5); two things still need configuring outside the repo:
+via OIDC** — no long-lived `NPM_TOKEN`. The publish job holds
+`id-token: write` and pnpm does the exchange itself; these need configuring
+outside the repo:
 
 1. **Allow the Action to open the release PR.**
    _Settings → Actions → General → Workflow permissions →_ enable
@@ -60,11 +60,22 @@ via OIDC** — no long-lived `NPM_TOKEN`. The workflow already has
    the `environment:` key: GitHub otherwise creates `release` on first use
    with no protection rules.
 
-## The wasm is built at publish time
+4. **Protect `trunk` and the release tags.** _Settings → Rules → Rulesets_:
+   - a branch ruleset on the default branch: require a pull request, require
+     the `ci` status check, block force pushes and deletion, no bypass actors;
+   - a tag ruleset over `@thomasfosterau/*` that blocks updates and deletion.
 
-`changeset publish` runs `vp run -r build` first, which runs each package's
-`build:wasm` task — so the release job needs a Rust toolchain with the
-`wasm32-unknown-unknown` target. `release.yml` installs it before anything else.
+   Also turn on _Settings → General → Releases → immutable releases_, and
+   under _Settings → Security_, private vulnerability reporting and secret
+   scanning with push protection.
+
+## The wasm is built in the build job
+
+The `build` job runs `vp run release:pack`, which builds every package (each
+package's `build:wasm` task) before packing — so that job needs a Rust
+toolchain with the `wasm32-unknown-unknown` target. `release.yml` installs it
+there. The publish job has no Rust, no Node dependencies and no build: it only
+publishes the tarballs `build` packed.
 
 The published `dist/` embeds the compiled wasm as a base64 constant, so what
 lands on npm is self-contained: **consumers need no Rust toolchain.** Verify a
@@ -92,13 +103,35 @@ that silently skipped `build:wasm` would be the small one.
    `release` environment, so it needs no approval. Review the PR like any
    other.
 
-3. **Publish (on merge, after approval).** Merging the version PR leaves no
-   changesets and a version not yet on npm, so the workflow starts its
-   `publish` job, which waits for the `release` environment's approval and then
-   runs `npm run release`
-   (`vp run -r build && changeset publish`), which builds every package and
-   publishes the ones whose versions changed to npm — authenticating via OIDC,
-   no token required.
+3. **Release (on merge, after approval).** Merging the version PR leaves no
+   changesets and a version not yet on npm, so the workflow runs three jobs:
+
+   - **Build and pack** (`contents: read`, no `id-token`) installs with
+     `--ignore-scripts`, builds, and runs `vp run release:pack`:
+     [`scripts/release.ts`](../scripts/release.ts) packs each public package
+     whose version isn't on npm into `release/` with a CycloneDX SBOM
+     (`pnpm sbom --prod`, carrying the tarball's SHA-512) and lists them in
+     `release/manifest.json`. The SHA-256 of every file leaves as a job output.
+     It fails unless the commit is the merge of the `chore: version packages`
+     PR the workflow opened, so a PR that edits a `version` by hand publishes
+     nothing.
+   - **Publish to npm** runs in the `release` environment, waits for the
+     owner's approval, and is the only job with `id-token: write`. It installs
+     and builds nothing: it downloads the artifact outside its working
+     directory, checks every file against the build job's digests and the
+     manifest's names and versions, and publishes each tarball with
+     `vp pm publish <path> -- --ignore-scripts`, with pnpmfiles off. pnpm does
+     the OIDC trusted-publishing exchange with provenance; a version already
+     on npm is skipped, so a partial run can be re-run.
+   - **Tag and release** checks the digests, installs
+     [gitsign](https://github.com/sigstore/gitsign) (pinned by SHA-256) and runs
+     `node scripts/release.ts tag`, which pushes a `<name>@<version>` tag signed
+     keylessly with Sigstore and creates the GitHub release with that
+     version's CHANGELOG section and SBOM. It has no environment, so its OIDC
+     token can't publish to npm.
+
+   `vp run release:pack` locally is the dry run: it builds and packs what the
+   workflow would publish, and publishes nothing.
 
 ## A note on the Rust version
 
@@ -118,5 +151,5 @@ version step locally:
 vp run version          # apply pending changesets -> bumps + CHANGELOGs
 git switch -c version-packages
 git commit -am "Version Packages"
-# open a PR; merging it triggers publish (or run `npm run release` locally)
+# open a PR; merging it triggers the release jobs
 ```

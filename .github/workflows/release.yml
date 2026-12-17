@@ -1,26 +1,12 @@
 name: Release
 
-# Changesets release flow, split so that only publishing waits for approval.
-# On every push to `trunk`:
-#
-# - `select` (read-only) asks changesets/action/select-mode what the repo state
-#   calls for: `version` while unreleased changesets exist, `publish` once none
-#   remain and some package version is not on npm yet (`changeset
-#   publish-plan`), else `none`.
-# - `version` opens/updates the "Version Packages" PR. It holds a write-scoped
-#   token but no `id-token`, so it cannot publish, and runs outside the
-#   `release` environment, so it needs no approval. It then dispatches CI on
-#   the PR's branch: the PR's own `pull_request` run, started by
-#   github-actions[bot], waits at "action required" and reports no checks.
-# - `publish` is the only job in the protected `release` environment and the
-#   only one with `id-token: write`: it builds the wasm, publishes to npm via
-#   OIDC trusted publishing and tags the release, after the owner approves it
-#   (once per release). See docs/RELEASING.md.
-#
-# changesets/action's README recommends its sub-actions over the combined
-# action for trusted publishing, "to tighten publish permissions"; they need
-# Changesets CLI v3. The version and publish sub-actions push through the
-# GitHub API, so no checkout keeps git credentials.
+# On every push to `trunk`, `select` asks Changesets what is due and `version`
+# opens or updates the version PR. Merging that PR releases in three jobs:
+# `build` compiles the wasm and packs the unpublished packages with no
+# `id-token`; `publish`, the only job in the protected `release` environment
+# and the only one that can mint the npm OIDC token, installs and builds
+# nothing and only publishes those tarballs; `tag` signs the tags and creates
+# the GitHub releases, each with its package's SBOM. See docs/RELEASING.md.
 
 on:
   push:
@@ -33,8 +19,6 @@ permissions: {}
 jobs:
   select:
     name: Select mode
-    # Never on forks (no environment, no trusted publisher binding), and never
-    # for Dependabot: the later jobs hold write-scoped tokens and `id-token`.
     if: github.repository == 'thomasfosterau/rust-wasm-packages' && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -43,22 +27,17 @@ jobs:
     outputs:
       mode: ${{ steps.mode.outputs.mode }}
     steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
-          cache: true
-          run-install: false
-
-      - name: Install dependencies
-        run: vp install --frozen-lockfile
-
-      # `version`, `publish` or `none`. For `publish` it reads the registry
-      # (no credentials needed) to find the versions not yet on npm.
+          version-file: pnpm-workspace.yaml
+          node-version: lts
+          cache: false
+          run-install: |
+            args: ["--frozen-lockfile", "--ignore-scripts"]
       - name: Select mode
         id: mode
         uses: changesets/action/select-mode@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
@@ -87,11 +66,12 @@ jobs:
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
-          cache: true
+          cache: false
           run-install: false
 
+      # This job holds write-scoped tokens: no dependency lifecycle scripts.
       - name: Install dependencies
-        run: vp install --frozen-lockfile
+        run: vp install --frozen-lockfile --ignore-scripts
 
       - name: Create or update the version PR
         id: version
@@ -123,75 +103,201 @@ jobs:
           BRANCH: changeset-release/${{ github.ref_name }}
         run: gh workflow run ci.yml --ref "$BRANCH"
 
-  publish:
-    name: Publish to npm
+  build:
+    name: Build and pack
     needs: select
     if: needs.select.outputs.mode == 'publish'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # One publish at a time; never cancel one that has started.
-    concurrency:
-      group: release-publish-${{ github.ref }}
-      cancel-in-progress: false
-    # The only job in the protected `release` environment, so its OIDC token
-    # (and so npm trusted publishing) is gated by the environment's required
-    # reviewer. See docs/RELEASING.md.
-    environment: release
     permissions:
-      contents: write # push the release tags and create the GitHub releases
-      id-token: write # OIDC: prove this workflow's identity to npm (no token needed)
+      contents: read
+      pull-requests: read
+    outputs:
+      count: ${{ steps.pack.outputs.count }}
+      sums: ${{ steps.pack.outputs.sums }}
+    env:
+      # Stop pnpm re-installing (with lifecycle scripts) mid-job when a manifest looks newer than node_modules.
+      pnpm_config_verify_deps_before_run: "false"
     steps:
-      # The publish sub-action pushes tags through the GitHub API, so the
-      # checkout keeps no credentials.
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
-
-      # `changeset publish` builds every package first, and each build
-      # compiles a Rust crate to wasm — the published `dist/` embeds it.
+      # Each package's build compiles its crate to wasm, which `dist/` embeds.
       - name: Setup Rust with the wasm32 target
         run: rustup target add wasm32-unknown-unknown
-
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
         with:
-          cache: true
-          run-install: false
-
-      - name: Install dependencies
-        run: vp install --frozen-lockfile
-
-      # npm Trusted Publishing (OIDC) requires npm >= 11.5.1, newer than the
-      # npm Node bundles. Pinned to an exact, reviewed version rather than
-      # `@latest`, so a new npm never arrives unreviewed in the job that holds
-      # `id-token: write`. Bump it by hand; Dependabot does not see it.
-      - name: Ensure npm supports OIDC trusted publishing
-        run: npm install -g npm@11.20.0
-
-      # This is a pnpm workspace (`packageManager: pnpm` + `workspace:^` deps),
-      # so `changeset publish` shells out to `pnpm publish`. Vite+ uses pnpm
-      # internally but does not expose it on PATH, so install it explicitly
-      # (pinned to the workspace's pnpm version) or the publish fails with
-      # `spawn pnpm ENOENT`.
-      - name: Ensure pnpm is on PATH for changeset publish
-        run: npm install -g pnpm@12.21.0
-
-      # Run the release script via `npm run`, NOT `vp run`: npm forwards the
-      # ambient environment to child processes, whereas `vp run` does not
-      # propagate the `ACTIONS_ID_TOKEN_REQUEST_URL` / `_TOKEN` variables that
-      # npm needs for OIDC trusted publishing. Without them npm logs "oidc
-      # Skipped because incorrect permissions for id-token" and falls back to
-      # token auth, failing with ENEEDAUTH. The `release` script still builds
-      # with `vp` internally; only the runner changes. The sub-action parses
-      # the "New tag:" output of `changeset publish`, pushes the tags and
-      # creates the GitHub releases.
-      #
-      # No NPM_TOKEN: publishing authenticates via OIDC trusted publishing
-      # (the `id-token: write` permission above + a trusted publisher
-      # configured for each package on npmjs.com). See docs/RELEASING.md.
-      - name: Publish to npm
-        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+          version-file: pnpm-workspace.yaml
+          node-version: lts
+          cache: false
+          run-install: |
+            args: ["--frozen-lockfile", "--ignore-scripts"]
+      # Builds every package (cargo, then `vp pack`), then packs each public package whose version is not on npm
+      # into release/ beside its CycloneDX SBOM, with release/manifest.json
+      # listing them in dependency order.
+      # The SHA-256 of every file leaves as a job output, so the jobs that
+      # download the artifact can tell whether it changed after this step.
+      - name: Build and pack
+        id: pack
+        run: |
+          vp run release:pack
+          echo "count=$(jq length release/manifest.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo "sums<<EOF"
+            (cd release && sha256sum manifest.json $(jq -r '.[] | .tarball, .sbom' manifest.json))
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+      # Only the version PR publishes: a merged PR that edits a `version` by
+      # hand fails here instead of reaching npm.
+      - name: Require the version PR
+        if: steps.pack.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          pr=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" \
+            --jq '[.[] | select(.merged_at != null and .head.ref == "changeset-release/trunk" and .user.login == "github-actions[bot]" and .title == "chore: version packages")] | .[0].number // empty')
+          if [ -z "$pr" ]; then
+            echo "::error::$GITHUB_SHA is not the merge of the chore: version packages PR; publishing nothing."
+            exit 1
+          fi
+          echo "publishing the version PR #$pr"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.pack.outputs.count != '0'
         with:
-          script: npm run release
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to npm
+    needs: build
+    if: needs.build.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      SUMS: ${{ needs.build.outputs.sums }}
+      npm_config_ignore_pnpmfile: "true"
+    steps:
+      # Only the files that pin the Vite+ and pnpm versions.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            package.json
+            pnpm-workspace.yaml
+          sparse-checkout-cone-mode: false
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          version-file: pnpm-workspace.yaml
+          node-version: lts
+          cache: false
+          run-install: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Verify the tarballs
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/release"
+          printf '%s\n' "$SUMS" | sha256sum --check --strict
+          # Nothing but the manifest and the tarballs and SBOMs it lists.
+          expected=$( (echo manifest.json; jq -r '.[] | .tarball, .sbom' manifest.json) | sort)
+          actual=$(find . -mindepth 1 -printf '%P\n' | sort)
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::the artifact holds files the manifest doesn't list"
+            diff <(echo "$expected") <(echo "$actual") || true
+            exit 1
+          fi
+          jq -c '.[]' manifest.json | while read -r entry; do
+            name=$(jq -r .name <<<"$entry")
+            version=$(jq -r .version <<<"$entry")
+            tarball=$(jq -r .tarball <<<"$entry")
+            sbom=$(jq -r .sbom <<<"$entry")
+            [[ "$name" =~ ^@thomasfosterau/[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "::error::$name is not one of this repository's packages"; exit 1; }
+            [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::$name has version $version"; exit 1; }
+            [ "$tarball" = "thomasfosterau-${name#@thomasfosterau/}-$version.tgz" ] || { echo "::error::$name@$version is in $tarball"; exit 1; }
+            [ "$sbom" = "${tarball%.tgz}.cdx.json" ] || { echo "::error::$name@$version has SBOM $sbom"; exit 1; }
+            packed=$(tar -xzOf "$tarball" package/package.json | jq -r '"\(.name)@\(.version)"')
+            [ "$packed" = "$name@$version" ] || { echo "::error::$tarball holds $packed"; exit 1; }
+          done
+      # pnpm does the OIDC exchange and provenance itself. A version already on
+      # npm (a re-run after a partial failure) is skipped. The working directory
+      # is the sparse checkout, so pnpm reads only the repository's own config.
+      - name: Publish the tarballs
+        run: |
+          set -euo pipefail
+          jq -c '.[]' "$RUNNER_TEMP/release/manifest.json" | while read -r entry; do
+            name=$(jq -r .name <<<"$entry")
+            version=$(jq -r .version <<<"$entry")
+            tarball=$(jq -r .tarball <<<"$entry")
+            status=$(curl -s -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/${name/\//%2F}/$version")
+            case "$status" in
+              200) echo "already published $name@$version" ;;
+              404) vp pm publish "$RUNNER_TEMP/release/$tarball" --access public --no-git-checks -- --ignore-scripts ;;
+              *) echo "registry returned HTTP $status for $name@$version" >&2; exit 1 ;;
+            esac
+          done
+
+  tag:
+    name: Tag and release
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@3496cbd4e491436c9ab28d631857a07692cf5a74 # v1.23.0
+        with:
+          version-file: pnpm-workspace.yaml
+          node-version: lts
+          cache: false
+          run-install: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Verify the manifest
+        working-directory: release
+        env:
+          SUMS: ${{ needs.build.outputs.sums }}
+        run: printf '%s\n' "$SUMS" | sha256sum --check --strict
+      # The gitsign release binary, checked against its pinned SHA-256; git
+      # calls it by absolute path to sign.
+      - name: Set up gitsign
+        env:
+          GITSIGN_VERSION: 0.18.0
+          GITSIGN_SHA256: 2bc625472a08fea3bb6a57982c7d8b4978d1032251d305ceef3bf2ded0ca4483
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/gitsign"
+          curl -fsSL -o "$bin" "https://github.com/sigstore/gitsign/releases/download/v$GITSIGN_VERSION/gitsign_${GITSIGN_VERSION}_linux_amd64"
+          echo "$GITSIGN_SHA256  $bin" | sha256sum --check --strict
+          chmod +x "$bin"
+          git config --global gpg.format x509
+          git config --global gpg.x509.program "$bin"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      # Node built-ins only, with Node's own type stripping.
+      - name: Sign the tags and create the GitHub releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          GITSIGN_TOKEN_PROVIDER: github-actions
+        run: node scripts/release.ts tag "$GITHUB_SHA"

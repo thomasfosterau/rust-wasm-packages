@@ -25,6 +25,6 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts"],
+  "include": ["vite.config.ts", "scripts/**/*"],
   "exclude": ["node_modules", "**/dist", "**/target"]
 }
