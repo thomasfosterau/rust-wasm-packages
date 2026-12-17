@@ -29,7 +29,7 @@
 //! this runtime anyway.
 
 use argon2::password_hash::phc::{self, Salt};
-use argon2::password_hash::{self, PasswordHasher, PasswordVerifier};
+use argon2::password_hash::{self, PasswordHasher};
 use argon2::PasswordHash;
 use argon2::{Algorithm, Argon2, Params, Version};
 use core::slice;
@@ -158,24 +158,22 @@ pub unsafe extern "C" fn verify(
     stored_ptr: *const u8,
     stored_len: usize,
 ) -> i32 {
-    let password = slice::from_raw_parts(password_ptr, password_len);
-    let stored = slice::from_raw_parts(stored_ptr, stored_len);
-
-    let Ok(stored) = core::str::from_utf8(stored) else {
-        return -1;
-    };
-    let Ok(parsed) = PasswordHash::new(stored) else {
-        return -1;
-    };
     // Cost parameters come from the stored hash, not from the caller, so a hash
-    // written at older parameters keeps verifying after a cost bump.
-    match Argon2::default()
-        .verify_password(password, &parsed)
-        .map_err(trap_if_out_of_memory)
-    {
-        Ok(()) => 1,
-        Err(password_hash::Error::PasswordInvalid) => 0,
-        Err(_) => -1,
+    // written at older parameters keeps verifying after a cost bump. Going
+    // through `verify_with` reads a versionless hash as 0x10, as the encoding
+    // means; every refusal keeps this function's `-1`.
+    match verify_with(
+        password_ptr,
+        password_len,
+        stored_ptr,
+        stored_len,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+    ) {
+        1 => 1,
+        0 => 0,
+        _ => -1,
     }
 }
 

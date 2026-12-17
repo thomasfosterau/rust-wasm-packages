@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 const pkgRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const target = "wasm32-unknown-unknown";
 const artifact = join(pkgRoot, "target", target, "release", "thomasfosterau_argon2.wasm");
+const optimised = join(pkgRoot, "target", target, "release", "thomasfosterau_argon2.opt.wasm");
 const out = join(pkgRoot, "src", "wasm.generated.ts");
 
 execFileSync("cargo", ["build", "--release", "--target", target], {
@@ -35,7 +36,26 @@ execFileSync("cargo", ["build", "--release", "--target", target], {
   stdio: "inherit",
 });
 
-const bytes = readFileSync(artifact);
+// `wasm-opt -O3` trims about a tenth off the module, so less to decode and
+// compile at Worker startup; per-hash time is unchanged. The features listed
+// are the ones Rust's wasm32 target emits by default, so the pass adds none.
+// SIMD (`+simd128`) stays off: measured, it made hashing slower.
+execFileSync(
+  join(pkgRoot, "node_modules", ".bin", "wasm-opt"),
+  [
+    "-O3",
+    "--enable-bulk-memory",
+    "--enable-mutable-globals",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    artifact,
+    "-o",
+    optimised,
+  ],
+  { cwd: pkgRoot, stdio: "inherit" },
+);
+
+const bytes = readFileSync(optimised);
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(
   out,
