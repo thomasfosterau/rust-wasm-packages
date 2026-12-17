@@ -9,7 +9,8 @@ This repository is managed by [Vite+](https://viteplus.dev): a pnpm monorepo of 
 - `vp check` — format (Oxfmt), lint (Oxlint), and type-check (tsgolint); `--fix` to autofix
 - `vp run -r test` — run every package's Vitest suite
 
-- `vp run ci` — all of the above in order (build → check → test with coverage); the one command CI runs
+- `vp run -r check:rust` — `cargo fmt --check` and Clippy with warnings denied
+- `vp run ci` — all of the above in order (build → check → Rust lints → test with coverage → `pnpm audit`); the one command CI runs
 
 **You need a Rust toolchain (rustup)**, or nothing works. `rust-toolchain.toml` names the `wasm32-unknown-unknown` target, so rustup installs it the first time cargo runs here.
 
@@ -35,7 +36,7 @@ These are not style preferences — each one is a platform requirement that loca
 
 ## Adding a package
 
-Mirror `packages/argon2`: a `Cargo.toml` (with `publish = false` — the crate goes to npm, not crates.io), `src/lib.rs`, `scripts/build-wasm.ts`, a `vite.config.ts` declaring the `build:wasm` → `build`/`test` task chain, and a `package.json` whose `files` ships `dist`, `CHANGELOG.md` and the Rust source. Add it to the CI cargo cache key's path list and to `docs/RELEASING.md`.
+Mirror `packages/argon2`: a `Cargo.toml` (with `publish = false` — the crate goes to npm, not crates.io), `src/lib.rs`, `scripts/build-wasm.ts`, a `vite.config.ts` declaring the `build:wasm` → `build`/`test` task chain and `check:rust`, and a `package.json` whose `files` ships `dist`, `CHANGELOG.md` and the Rust source. Add it to the CI cargo cache key's path list and to `docs/RELEASING.md`.
 
 ## CI
 

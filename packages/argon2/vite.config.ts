@@ -25,6 +25,14 @@ export default defineConfig({
         dependsOn: ["build"],
         cache: false,
       },
+      // Rust formatting and Clippy, warnings denied, against the wasm target.
+      "check:rust": {
+        command: [
+          "cargo fmt --check",
+          "cargo clippy --target wasm32-unknown-unknown --all-targets -- -D warnings",
+        ],
+        cache: false,
+      },
       "test:coverage": {
         command: "vp test run --coverage",
         dependsOn: ["build"],

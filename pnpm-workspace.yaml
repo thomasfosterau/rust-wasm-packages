@@ -32,6 +32,10 @@ catalog:
   vite-plus: 1.8.0
 overrides:
   vite@*: "catalog:"
+# Hold new versions for 24 hours (minutes); Dependabot's cooldown matches it.
+minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  - "@thomasfosterau/*"
 # Vite+ selects Node.js (.node-version) and pnpm (packageManager); pnpm
 # must not download or switch to its own.
 runtimeOnFail: ignore

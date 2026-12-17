@@ -18,7 +18,8 @@ export default defineConfig({
       // workflow runs exactly this, so a green `vp run ci` locally is a green
       // CI run. It stops at the first failure.
       ci: {
-        command: "vp run -r build && vp check && vp run -r test:coverage",
+        command:
+          "vp run -r build && vp check && vp run -r check:rust && vp run -r test:coverage && pnpm audit --audit-level high",
         cache: false,
       },
       // The `latest` CI leg: only what runs on Node, so the Node-independent

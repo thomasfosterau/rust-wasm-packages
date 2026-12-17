@@ -27,7 +27,9 @@ CI runs exactly that on Node's LTS line, and `vp run ci:node` (build and tests) 
 ```sh
 vp run -r build   # cargo build -> src/wasm.generated.ts -> dist/
 vp check          # format (Oxfmt), lint (Oxlint), type-check (tsgolint); --fix to autofix
+vp run -r check:rust  # cargo fmt --check and Clippy with warnings denied
 vp run -r test    # every package's Vitest suite, against the real compiled wasm
+pnpm audit --audit-level high  # known high-severity advisories (network)
 ```
 
 Build first on a clean checkout: `src/wasm.generated.ts` is generated, never committed, and nothing type-checks until `build:wasm` has emitted it.
