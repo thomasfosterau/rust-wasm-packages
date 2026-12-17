@@ -393,7 +393,8 @@ function retire(trapped: InitOutput, cause: unknown): unknown {
  * The password as bytes, and whether those bytes are a copy made here. A copy
  * is wiped after use; a caller's own `Uint8Array` is theirs to wipe.
  *
- * A password over `maxBytes` is refused before it reaches the module. A
+ * A password over `maxBytes` is refused before it reaches the module, and so
+ * is a string that is not well-formed UTF-16. A
  * string's UTF-16 length is a lower bound on its UTF-8 length, so a huge
  * string is refused without being encoded.
  */
@@ -405,6 +406,14 @@ function passwordBytes(
     new Argon2Error("invalid-parameters", `the password is longer than ${maxBytes} bytes`);
   if (typeof password === "string") {
     if (password.length > maxBytes) throw tooLong();
+    // TextEncoder would replace each lone surrogate with U+FFFD, so two
+    // different strings would hash alike.
+    if (!password.isWellFormed()) {
+      throw new Argon2Error(
+        "invalid-parameters",
+        "the password string has a lone surrogate; pass bytes to hash it as they are",
+      );
+    }
     const bytes = encoder.encode(password);
     if (bytes.length > maxBytes) {
       bytes.fill(0);
