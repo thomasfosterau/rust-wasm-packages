@@ -1,0 +1,41 @@
+[package]
+name = "thomasfosterau-bcrypt"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "bcrypt password verification for Cloudflare Workers, compiled to wasm32-unknown-unknown"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# No features: the raw `bcrypt` function and its Blowfish, with nothing that
+# needs `alloc` or `getrandom` (a syscall surface this target has none of).
+# Parsing the stored hash and truncating the password happen in src/lib.rs.
+bcrypt = { version = "0.19", default-features = false }
+# Constant-time comparison of the computed digest with the stored one.
+subtle = { version = "2", default-features = false }
+# The JS boundary. The `wasm-bindgen` CLI that generates the glue must be this
+# exact version (scripts/build-wasm.ts reads it from Cargo.lock), so Dependabot
+# moves the two together.
+wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+# Not stripped here: wasm-bindgen reads the `target_features` section, and
+# wasm-opt strips what is left after it.
+strip = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+missing_safety_doc = "deny"
+multiple_unsafe_ops_per_block = "warn"
