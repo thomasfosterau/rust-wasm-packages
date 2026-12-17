@@ -4,7 +4,7 @@ Design notes for the argon2id package. For installation and usage, see its [READ
 
 ## Why this exists
 
-Node-native argon2 bindings don't run on workerd, and the pure-JS implementations are slow enough to blow a request's CPU budget. The package is the RustCrypto [`argon2`](https://crates.io/crates/argon2) crate compiled to `wasm32-unknown-unknown`, built around the three platform constraints in [ARCHITECTURE.md](ARCHITECTURE.md): the hashing is synchronous, the wasm is instantiated once at module scope, and the bytes are embedded as a base64 constant rather than imported as an asset.
+Node-native argon2 bindings don't run on workerd, and hash-wasm, the usual WebAssembly alternative, compiles its module inside the request, which Workers refuses ([benchmarks](benchmarks.md#workerd)). The package is the RustCrypto [`argon2`](https://crates.io/crates/argon2) crate compiled to `wasm32-unknown-unknown`, built around the three platform constraints in [ARCHITECTURE.md](ARCHITECTURE.md): the hashing is synchronous, the wasm is instantiated once at module scope, and the bytes are embedded as a base64 constant rather than imported as an asset.
 
 The functions return `Promise`s so they drop into password-hashing contracts that expect async (Better Auth's `emailAndPassword.password.{hash,verify}`, for one), but the work underneath is synchronous.
 
@@ -102,12 +102,12 @@ A `string` password is hashed as its UTF-8 bytes. A string that is not well-form
 
 The defaults are OWASP's second recommended argon2id option, for memory-constrained environments: **19 MiB, 2 iterations, 1 degree of parallelism**.
 
-| Profile | `memoryKiB` | `iterations` | `parallelism` | Source                              | Time per hash in workerd |
-| ------- | ----------- | ------------ | ------------- | ----------------------------------- | ------------------------ |
-| Default | 19456       | 2            | 1             | OWASP, second option                | about 27 ms              |
-| Server  | 65536       | 3            | 4             | RFC 9106, second recommended option | about 194 ms             |
+| Profile | `memoryKiB` | `iterations` | `parallelism` | Source                              |
+| ------- | ----------- | ------------ | ------------- | ----------------------------------- |
+| Default | 19456       | 2            | 1             | OWASP, second option                |
+| Server  | 65536       | 3            | 4             | RFC 9106, second recommended option |
 
-OWASP's other argon2id options trade memory for iterations, down to 7 MiB at 5 iterations. The times were measured by the test suite inside `workerd` on one x86-64 development machine; they are all CPU time, and they scale with memory × iterations. A Worker has a CPU-time limit per request, so measure on your own plan before choosing the server profile there.
+OWASP's other argon2id options trade memory for iterations, down to 7 MiB at 5 iterations. Time per hash scales with memory × iterations, and the lanes run one after another, so `parallelism` adds no speed. [benchmarks.md](benchmarks.md) times both profiles and OWASP's others against hash-wasm, Node's `argon2Sync` and Web Crypto Argon2id, `@node-rs/argon2` and the node-gyp `argon2`, under Node and inside `workerd`. On one 4-CPU x86-64 machine, a default-profile hash took about 23 ms under Node and 28 ms in `workerd`, against 19 ms for Node's `argon2Sync` and the node-gyp `argon2` and 10 ms for `@node-rs/argon2`; at the server profile the native implementations, which run lanes on threads, were 3 to 10 times faster. All of it is CPU time: a Worker has a CPU-time limit per request, so measure on your own plan before choosing the server profile there.
 
 Salts are 16 random bytes from `crypto.getRandomValues` (the crate is built without `rand_core`, so the target needs no `getrandom` syscall surface).
 
