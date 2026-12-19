@@ -1,6 +1,6 @@
 {
   "name": "@thomasfosterau/scrypt",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "scrypt key derivation and password hashing for edge runtimes (Cloudflare Workers, Deno, browsers) — the RustCrypto scrypt crate compiled to WebAssembly, synchronous and dependency-free.",
   "keywords": [
     "cloudflare-workers",
