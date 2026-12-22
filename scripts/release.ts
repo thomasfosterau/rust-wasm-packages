@@ -22,6 +22,7 @@ interface Manifest {
   readonly name: string;
   readonly version: string;
   readonly private?: boolean | undefined;
+  readonly exports: Record<string, Record<string, string>>;
   readonly dependencies?: Record<string, string> | undefined;
   readonly peerDependencies?: Record<string, string> | undefined;
   readonly optionalDependencies?: Record<string, string> | undefined;
@@ -31,7 +32,8 @@ const root = resolve(import.meta.dirname, "..");
 
 const readManifest = (dir: string): Manifest =>
   // SAFETY: a workspace package's own `package.json` always has `name` and
-  // `version`; every other field `Manifest` reads is optional.
+  // `version`, and every package here has conditional `exports`; the other
+  // fields `Manifest` reads are optional.
   JSON.parse(readFileSync(join(root, dir, "package.json"), "utf8"));
 
 const isPublished = async (name: string, version: string): Promise<boolean> => {
@@ -93,6 +95,17 @@ const writeSbom = (name: string, tarballPath: string, sbomPath: string): void =>
   writeFileSync(sbomPath, `${JSON.stringify(bom, null, 2)}\n`);
 };
 
+/** Refuses a tarball without a file its `exports` name, as when its build never ran. */
+const checkExports = (manifest: Manifest, files: ReadonlyArray<{ readonly path: string }>) => {
+  const packed = new Set(files.map(({ path }) => path));
+  const missing = Object.values(manifest.exports)
+    .flatMap((conditions) => Object.values(conditions))
+    .filter((target) => !packed.has(target.replace(/^\.\//, "")));
+  if (missing.length > 0) {
+    throw new Error(`${manifest.name} packs without ${missing.join(", ")}: is it built?`);
+  }
+};
+
 const pack = async (out: string): Promise<void> => {
   mkdirSync(out, { recursive: true });
   const candidates = workspacePackages().filter(({ manifest }) => manifest.private !== true);
@@ -103,15 +116,19 @@ const pack = async (out: string): Promise<void> => {
   for (const [i, { dir, manifest }] of candidates.entries()) {
     if (published[i]) continue;
     // SAFETY: `pnpm pack --json` prints one object whose `filename` is the
-    // tarball's absolute path.
+    // tarball's absolute path and whose `files` list what it holds.
     // pnpm rewrites `catalog:` and `workspace:` specifiers as it packs.
-    const packed: { readonly filename: string } = JSON.parse(
+    const packed: {
+      readonly filename: string;
+      readonly files: ReadonlyArray<{ readonly path: string }>;
+    } = JSON.parse(
       execFileSync("vp", ["pm", "pack", "--pack-destination", out, "--json"], {
         cwd: join(root, dir),
         encoding: "utf8",
         stdio: ["ignore", "pipe", "inherit"],
       }),
     );
+    checkExports(manifest, packed.files);
     const tarball = packed.filename.slice(packed.filename.lastIndexOf("/") + 1);
     const sbom = tarball.replace(/\.tgz$/, ".cdx.json");
     writeSbom(manifest.name, join(out, tarball), join(out, sbom));
