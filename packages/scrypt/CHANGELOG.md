@@ -1,5 +1,11 @@
 # @thomasfosterau/scrypt
 
+## 0.1.1
+
+### Patch Changes
+
+- f74f7af: Ship the compiled package: 0.1.0 was published without `dist/`, so it can't be imported.
+
 ## 0.1.0
 
 ### Minor Changes
