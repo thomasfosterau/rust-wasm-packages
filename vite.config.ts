@@ -31,6 +31,10 @@ export default defineConfig({
         command: "vp run -r build && vp run -r test:coverage",
         cache: false,
       },
+      // alchemy.run.ts, the repository's GitHub settings. Owner-run: it needs
+      // an admin GitHub token and the state store's Cloudflare credentials.
+      "github:plan": { command: "alchemy plan alchemy.run.ts --stage github", cache: false },
+      "github:deploy": { command: "alchemy deploy alchemy.run.ts --stage github", cache: false },
       // The Release workflow's `build` job: packs each public package whose
       // version isn't on npm into `release/` beside its CycloneDX SBOM, with
       // `release/manifest.json` listing them in dependency order. It

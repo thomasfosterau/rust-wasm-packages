@@ -33,6 +33,15 @@ allowBuilds:
 # Every external version lives here; package.json files name only `catalog:`.
 catalogMode: strict
 catalog:
+  # alchemy.run.ts only. Each `@alchemy.run/*` peers on the exact `alchemy`, so they move together.
+  "@alchemy.run/cloudflare": 2.0.0-beta.88
+  "@alchemy.run/github": 2.0.0-beta.88
+  # alchemy.run.ts's security settings.
+  "@thomasfosterau/alchemy-github": ^0.1.1
+  alchemy: 2.0.0-beta.88
+  # What alchemy beta.88 peers on (~4.2.0); its CLI needs platform-node.
+  effect: 4.2.1
+  "@effect/platform-node": 4.2.1
   "@changesets/cli": ^3.0.3
   # The bench package's comparison implementations.
   "@node-rs/argon2": ^2.2.2

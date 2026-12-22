@@ -20,9 +20,15 @@
     "version": "changeset version && vp fmt"
   },
   "devDependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@alchemy.run/github": "catalog:",
     "@changesets/cli": "catalog:",
+    "@effect/platform-node": "catalog:",
+    "@thomasfosterau/alchemy-github": "catalog:",
     "@types/node": "catalog:",
     "@vitest/coverage-istanbul": "catalog:",
+    "alchemy": "catalog:",
+    "effect": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "vite-plus": "catalog:",

@@ -45,6 +45,10 @@ updates:
       vite-plus:
         patterns:
           - "vite-plus"
+      alchemy:
+        patterns:
+          - "alchemy"
+          - "@alchemy.run/*"
       toolchain:
         dependency-type: "development"
         patterns:
