@@ -21,6 +21,9 @@ catalogs:
     '@node-rs/argon2':
       specifier: ^2.2.2
       version: 2.2.2
+    '@thomasfosterau/alchemy-github':
+      specifier: ^0.1.1
+      version: 0.1.1
     '@types/node':
       specifier: ^26.6.11
       version: 26.6.11
@@ -80,6 +83,9 @@ importers:
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.2.1(effect@4.2.1)(redis@6.4.0)
+      '@thomasfosterau/alchemy-github':
+        specifier: 'catalog:'
+        version: 0.1.1(@alchemy.run/github@2.0.0-beta.88(alchemy@2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0))(effect@4.2.1))(alchemy@2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0))(effect@4.2.1)
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -1473,6 +1479,13 @@ packages:
     engines: {node: '>=12', npm: '>=6'}
     peerDependencies:
       '@testing-library/dom': '>=7.21.4'
+
+  '@thomasfosterau/alchemy-github@0.1.1':
+    resolution: {integrity: sha512-4sNgzHeuVow7ytAoQOWgPDmBbdrbKbIinTFQBY8kpenQw5fzgLaS34WIAMcCoxQAsGowFMNhK/9db6FgVBxNwA==}
+    peerDependencies:
+      '@alchemy.run/github': ^2.0.0-beta.87
+      alchemy: ^2.0.0-beta.87
+      effect: ^4.1.4
 
   '@tsrs/darwin-arm64@7.1.0-beta.tsrs4':
     resolution: {integrity: sha512-Be1McQGyHipWIjnkvytZmh7Wi4YVATvTfiEuPX34kfk+W7QCtTdUUHnuLZ7bzwy8LgL9VDCmyvQtWiF3MENxBQ==}
@@ -3478,6 +3491,13 @@ snapshots:
   '@testing-library/user-event@14.6.8(@testing-library/dom@10.4.2)':
     dependencies:
       '@testing-library/dom': 10.4.2
+
+  '@thomasfosterau/alchemy-github@0.1.1(@alchemy.run/github@2.0.0-beta.88(alchemy@2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0))(effect@4.2.1))(alchemy@2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0))(effect@4.2.1)':
+    dependencies:
+      '@alchemy.run/github': 2.0.0-beta.88(alchemy@2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0))(effect@4.2.1)
+      '@distilled.cloud/github': 1.0.0-rc.23(effect@4.2.1)
+      alchemy: 2.0.0-beta.88(@effect/platform-node@4.2.1(effect@4.2.1)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.3.8001(@types/node@26.6.11)(esbuild@0.28.2)(tsx@4.23.15)(typescript@7.0.2)(yaml@2.9.1))(effect@4.2.1)(ws@8.23.0)
+      effect: 4.2.1
 
   '@tsrs/darwin-arm64@7.1.0-beta.tsrs4':
     optional: true
