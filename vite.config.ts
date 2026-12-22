@@ -37,7 +37,11 @@ export default defineConfig({
       // publishes nothing, so it is also the dry run.
       "release:pack": {
         command: "node scripts/release.ts pack",
-        dependsOn: ["@thomasfosterau/argon2#build"],
+        dependsOn: [
+          "@thomasfosterau/argon2#build",
+          "@thomasfosterau/bcrypt#build",
+          "@thomasfosterau/scrypt#build",
+        ],
         cache: false,
       },
     },
