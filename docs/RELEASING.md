@@ -53,23 +53,29 @@ outside the repo:
    > Then add the trusted publisher and let OIDC handle every release after.
    > (Tracked upstream in [npm/cli#8544](https://github.com/npm/cli/issues/8544).)
 
-3. **Create the protected `release` environment.**
-   _Settings → Environments → New environment_ named `release`, with at least
-   one **required reviewer**. The Release workflow's `publish` job, the only
-   one that can publish, runs in it (`environment: release`), so nothing can
-   mint the OIDC token npm trusts without that approval. The `version` job,
-   which refreshes the version PR, runs outside it and needs no approval. Create it **before** the workflow first runs with
-   the `environment:` key: GitHub otherwise creates `release` on first use
-   with no protection rules.
+3. **Deploy the repository settings.** [`alchemy.run.ts`](../alchemy.run.ts)
+   declares them, and the owner runs it, never CI or an agent:
 
-4. **Protect `trunk` and the release tags.** _Settings → Rules → Rulesets_:
-   - a branch ruleset on the default branch: require a pull request, require
-     the `ci` status check, block force pushes and deletion, no bypass actors;
-   - a tag ruleset over `@thomasfosterau/*` that blocks updates and deletion.
+   ```sh
+   vp run github:plan     # what differs from the live settings
+   vp run github:deploy   # applies it
+   ```
 
-   Also turn on _Settings → General → Releases → immutable releases_, and
-   under _Settings → Security_, private vulnerability reporting and secret
-   scanning with push protection.
+   Both need a `GITHUB_TOKEN` with admin access to this repository, and
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for the state store, from
+   the environment or an untracked `.env`. It sets:
+   - the `release` environment, limited to `trunk` with the owner as a required
+     reviewer. The Release workflow's `publish` job, the only one that can
+     publish, runs in it, so nothing can mint the OIDC token npm trusts without
+     that approval. The `version` job, which refreshes the version PR, runs
+     outside it and needs no approval. Deploy **before** the workflow first
+     runs: GitHub otherwise creates `release` on first use with no protection
+     rules;
+   - a ruleset on the default branch: a pull request and the `ci` check
+     required, no force pushes or deletion, no bypass actors;
+   - a tag ruleset over `@thomasfosterau/*` that blocks updates and deletion;
+   - immutable releases, Dependabot alerts, private vulnerability reporting, and
+     secret scanning with push protection.
 
 ## The wasm is built in the build job
 

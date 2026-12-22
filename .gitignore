@@ -47,3 +47,6 @@ npm-debug.log*
 
 # The Release workflow's packed tarballs (vp run release:pack).
 /release/
+
+# Alchemy's local cache (alchemy.run.ts).
+.alchemy/

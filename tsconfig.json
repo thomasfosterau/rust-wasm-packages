@@ -26,6 +26,6 @@
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts", "scripts/**/*"],
+  "include": ["alchemy.run.ts", "vite.config.ts", "scripts/**/*"],
   "exclude": ["node_modules", "**/dist", "**/target"]
 }
