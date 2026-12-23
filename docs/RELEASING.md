@@ -40,7 +40,6 @@ outside the repo:
    > # 1. Merge the open version PR first, so `trunk` carries the real
    > #    version. A fresh clone of `trunk` is still at 0.0.0, and publishing
    > #    that puts a placeholder 0.0.0 on the registry forever.
-   > rustup target add wasm32-unknown-unknown
    > vp install
    > vp run -r build
    > ls -la packages/<name>/dist/index.js   # ~100 kB (bcrypt ~45 kB), not ~5 kB — see below
@@ -81,9 +80,9 @@ outside the repo:
 
 The `build` job runs `vp run release:pack`, which builds every package (each
 package's `build:wasm` task) before packing — so that job needs a Rust
-toolchain with the `wasm32-unknown-unknown` target. `release.yml` installs it
-there. The publish job has no Rust, no Node dependencies and no build: it only
-publishes the tarballs `build` packed.
+toolchain with the `wasm32-unknown-unknown` target. rustup installs both there
+from `rust-toolchain.toml`, as in CI. The publish job has no Rust, no Node
+dependencies and no build: it only publishes the tarballs `build` packed.
 
 The published `dist/` embeds the compiled wasm as a base64 constant, so what
 lands on npm is self-contained: **consumers need no Rust toolchain.** Verify a

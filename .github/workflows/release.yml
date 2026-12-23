@@ -123,8 +123,9 @@ jobs:
         with:
           persist-credentials: false
       # Each package's build compiles its crate to wasm, which `dist/` embeds.
-      - name: Setup Rust with the wasm32 target
-        run: rustup target add wasm32-unknown-unknown
+      # Installs the toolchain and wasm32 target rust-toolchain.toml names, as CI does.
+      - name: Rust version
+        run: rustc --version
       - name: Setup Vite+
         uses: voidzero-dev/setup-vp@18364cd6654b7cbd8e66ce9e864c858e19681f28 # v1.23.1
         with:
