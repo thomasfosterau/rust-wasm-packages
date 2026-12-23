@@ -63,11 +63,11 @@ outside the repo:
    Both need a `GITHUB_TOKEN` with admin access to this repository, and
    `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for the state store, from
    the environment or an untracked `.env`. It sets:
-   - the `release` environment, limited to `trunk` with the owner as a required
-     reviewer. The Release workflow's `publish` job, the only one that can
-     publish, runs in it, so nothing can mint the OIDC token npm trusts without
-     that approval. The `version` job, which refreshes the version PR, runs
-     outside it and needs no approval. Deploy **before** the workflow first
+   - the `release` environment, limited to `trunk`, with no required reviewers.
+     The Release workflow's `publish` job, the only one that can publish, runs
+     in it, so only a run from `trunk` can mint the OIDC token npm trusts.
+     Nothing pauses that job: merging the version PR publishes. The `version`
+     job, which refreshes the version PR, runs outside it. Deploy **before** the workflow first
      runs: GitHub otherwise creates `release` on first use with no protection
      rules;
    - a ruleset on the default branch: a pull request and the `ci` check
@@ -107,10 +107,10 @@ that silently skipped `build:wasm` would be the small one.
    the PR its `ci` check. To re-run it by
    hand, run the CI workflow on that branch from the Actions tab.
    This step runs outside the
-   `release` environment, so it needs no approval. Review the PR like any
-   other.
+   `release` environment. Review the PR before merging it: the merge is the
+   approval to publish.
 
-3. **Release (on merge, after approval).** Merging the version PR leaves no
+3. **Release (on merge).** Merging the version PR leaves no
    changesets and a version not yet on npm, so the workflow runs three jobs:
 
    - **Build and pack** (`contents: read`, no `id-token`) installs with
@@ -122,8 +122,8 @@ that silently skipped `build:wasm` would be the small one.
      It fails unless the commit is the merge of the `chore: version packages`
      PR the workflow opened, so a PR that edits a `version` by hand publishes
      nothing.
-   - **Publish to npm** runs in the `release` environment, waits for the
-     owner's approval, and is the only job with `id-token: write`. It installs
+   - **Publish to npm** runs in the `release` environment, straight after
+     the build, and is the only job with `id-token: write`. It installs
      and builds nothing: it downloads the artifact outside its working
      directory, checks every file against the build job's digests and the
      manifest's names and versions, and publishes each tarball with
