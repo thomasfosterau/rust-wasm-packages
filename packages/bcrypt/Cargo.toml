@@ -18,7 +18,7 @@ subtle = { version = "2", default-features = false }
 # The JS boundary. The `wasm-bindgen` CLI that generates the glue must be this
 # exact version (scripts/build-wasm.ts reads it from Cargo.lock), so Dependabot
 # moves the two together.
-wasm-bindgen = { version = "=0.2.130", default-features = false, features = ["std"] }
+wasm-bindgen = { version = "=0.2.131", default-features = false, features = ["std"] }
 
 [profile.release]
 opt-level = 3
