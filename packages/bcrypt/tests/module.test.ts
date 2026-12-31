@@ -47,11 +47,11 @@ async function loadWithVerify(
   return load();
 }
 
-function errorOf(run: () => unknown): Package.BcryptError {
+function errorOf({ BcryptError, verify }: typeof Package): Package.BcryptError {
   try {
-    run();
+    verify(PASSWORD, STORED);
   } catch (error) {
-    if (error instanceof Error && error.name === "BcryptError") return error as Package.BcryptError;
+    if (error instanceof BcryptError) return error;
     throw error;
   }
   throw new Error("expected a BcryptError, but nothing was thrown");
@@ -80,43 +80,43 @@ describe("a trap", () => {
   it("fails with internal, wipes and replaces the instance, and the next call works", async () => {
     let trapping = true;
     const memories: WebAssembly.Memory[] = [];
-    const { verify } = await loadWithVerify(trap, () => trapping);
+    const bcrypt = await loadWithVerify(trap, () => trapping);
     const instantiated = vi.mocked(WebAssembly.Instance);
     for (const result of instantiated.mock.results) {
       const memory = (result.value as WebAssembly.Instance).exports["memory"];
       if (memory instanceof WebAssembly.Memory) memories.push(memory);
     }
-    const error = errorOf(() => verify(PASSWORD, STORED));
+    const error = errorOf(bcrypt);
     expect(error.code).toBe("internal");
     expect(error.cause).toBeInstanceOf(WebAssembly.RuntimeError);
     expect(instantiated).toHaveBeenCalledTimes(2);
     expect(new Uint8Array(memories[0]!.buffer).every((byte) => byte === 0)).toBe(true);
 
     trapping = false;
-    expect(verify(PASSWORD, STORED)).toBe(true);
+    expect(bcrypt.verify(PASSWORD, STORED)).toBe(true);
   });
 
   it("leaves no instance when the replacement fails, and tries again on every call", async () => {
-    const { verify } = await loadWithVerify(trap);
+    const bcrypt = await loadWithVerify(trap);
     const unavailable = new Error("no instance available");
     const instantiated = vi.mocked(WebAssembly.Instance).mockImplementation(function fail() {
       throw unavailable;
     });
 
-    const error = errorOf(() => verify(PASSWORD, STORED));
+    const error = errorOf(bcrypt);
     expect(error.code).toBe("internal");
     expect(error.cause).toMatchObject({
       errors: [expect.any(WebAssembly.RuntimeError), unavailable],
     });
 
-    const failure = errorOf(() => verify(PASSWORD, STORED));
+    const failure = errorOf(bcrypt);
     expect(failure.code).toBe("internal");
     expect(failure.cause).toBe(unavailable);
 
     instantiated.mockImplementation(function real(module, imports) {
       return new Instance(module, imports);
     });
-    expect(verify(PASSWORD, STORED)).toBe(true);
+    expect(bcrypt.verify(PASSWORD, STORED)).toBe(true);
   });
 
   it("refuses an instance without the expected exports", async () => {
@@ -129,11 +129,11 @@ describe("a trap", () => {
 
 describe("a module that disagrees with the wrapper", () => {
   it("maps a refusal it does not know to internal, without retiring the instance", async () => {
-    const { verify } = await loadWithVerify(() => () => {
+    const bcrypt = await loadWithVerify(() => () => {
       throw 7;
     });
     const instantiated = vi.mocked(WebAssembly.Instance).mock.calls.length;
-    const error = errorOf(() => verify(PASSWORD, STORED));
+    const error = errorOf(bcrypt);
     expect(error.code).toBe("internal");
     expect(error.cause).toBe(7);
     expect(vi.mocked(WebAssembly.Instance).mock.calls).toHaveLength(instantiated);
